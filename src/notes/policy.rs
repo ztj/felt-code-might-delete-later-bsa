@@ -199,7 +199,9 @@ mod properties {
         }
 
         /// What `is_narrowing` lets through without `notes:share` really grants
-        /// nobody anything new: no caller's access goes up.
+        /// nobody anything new: no caller's access goes up. (An implication,
+        /// not an assumption: most random changes are not narrowings, and
+        /// rejecting them would starve the run.)
         #[test]
         fn narrowing_never_grants_new_access(
             team in prop::option::of(0..TEAMS.len()),
@@ -209,12 +211,30 @@ mod properties {
             new_shared in teams(),
             mine in teams(),
         ) {
-            prop_assume!(is_narrowing(old_org, &old_shared, new_org, &new_shared));
-            let team = team.map(|t| TEAMS[t]);
-            let before = NoteAcl { owner: "owner", team, org_visible: old_org, shared_teams: &old_shared };
-            let after = NoteAcl { owner: "owner", team, org_visible: new_org, shared_teams: &new_shared };
-            let who = caller(mine);
-            prop_assert!(access(&who, after) <= access(&who, before));
+            if is_narrowing(old_org, &old_shared, new_org, &new_shared) {
+                let team = team.map(|t| TEAMS[t]);
+                let before = NoteAcl { owner: "owner", team, org_visible: old_org, shared_teams: &old_shared };
+                let after = NoteAcl { owner: "owner", team, org_visible: new_org, shared_teams: &new_shared };
+                let who = caller(mine);
+                prop_assert!(access(&who, after) <= access(&who, before));
+            }
+        }
+
+        /// Conversely, any genuine narrowing (dropping teams or org-wide) is
+        /// recognized, so editors never need `notes:share` to reduce exposure.
+        #[test]
+        fn every_reduction_is_a_narrowing(
+            old_org in any::<bool>(),
+            keep_org in any::<bool>(),
+            old_shared in teams(),
+            keep in prop::collection::vec(any::<bool>(), TEAMS.len()),
+        ) {
+            let new_shared: Vec<String> = old_shared
+                .iter()
+                .filter(|t| keep[TEAMS.iter().position(|k| k == t).unwrap()])
+                .cloned()
+                .collect();
+            prop_assert!(is_narrowing(old_org, &old_shared, old_org && keep_org, &new_shared));
         }
 
         /// Sharing only ever grants read: it never makes anyone an editor.

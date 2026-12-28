@@ -39,6 +39,13 @@ ci:
 test *args:
     docker compose --profile test run --rm test cargo test --locked {{args}}
 
+# Long property-test run: many more random cases for the model, junk-input and
+# pure-function properties (default 32-256 each under `just test`)
+fuzz cases="5000":
+    docker compose --profile test run --rm -e PROPTEST_CASES={{cases}} test cargo test --locked --release --lib properties
+    docker compose --profile test run --rm -e PROPTEST_CASES={{cases}} test cargo test --locked --release --test junk_input --test token_properties
+    docker compose --profile test run --rm -e PROPTEST_CASES=$(( {{cases}} / 20 )) test cargo test --locked --release --test model
+
 # Run the test suite on the host against the compose Postgres (faster iteration)
 test-local *args: db
     cargo test {{args}}
