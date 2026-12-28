@@ -2,7 +2,7 @@
 
 A REST backend for a note-taking service shared among several small teams. It's written in Rust with axum, sqlx and PostgreSQL.
 
-People capture notes privately or inside a team. Teammates edit team notes together without silently overwriting each other's changes. Selected notes can be published read-only to other teams, or to everyone.
+People capture notes privately or inside a team. Teammates edit team notes together without silently overwriting each other's changes, and every version is kept, with who changed what. Selected notes can be published read-only to other teams, or to everyone.
 
 ```bash
 just up      # build + start Postgres and the API on http://localhost:8080
@@ -79,7 +79,7 @@ A note has one **owner**. It may belong to one **owning team**; a note with no t
 | Caller | Access | May |
 |---|---|---|
 | Owner | `owner` | everything: edit, delete/restore, move between their own teams, sharing (see below) |
-| Member of the owning team | `write` | read, edit title/body/tags, narrow sharing |
+| Member of the owning team | `write` | read, edit title/body/tags, view history and revert, narrow sharing |
 | Member of a team it's shared with, or anyone if org-wide | `read` | read |
 | Anyone else | `none` | nothing. **404**, so they can't even learn the note exists |
 
@@ -104,6 +104,9 @@ All endpoints except `/healthz` require a bearer token. Errors are [RFC 9457](ht
 | `PUT /v1/notes/{id}/sharing` | Replace sharing `{org_wide, teams}` | **`If-Match` required** |
 | `DELETE /v1/notes/{id}` | Soft delete (owner) | **`If-Match` required**; `204` |
 | `POST /v1/notes/{id}/restore` | Undo a delete (owner) | `409` if not deleted |
+| `GET /v1/notes/{id}/revisions` | History, newest first: `version`, `action`, `editor`, `changed` | editors only; `limit`, `cursor` |
+| `GET /v1/notes/{id}/revisions/{version}` | Full snapshot at that version | editors only |
+| `POST /v1/notes/{id}/revisions/{version}/revert` | Restore that version's title/body/tags as a new version | **`If-Match` required**; team and sharing untouched |
 
 List responses are `{"items": [...], "next_cursor": "..."}`. Items carry a 280-character `excerpt` instead of the full `body`. `next_cursor` is absent on the last page. `q` uses Postgres `websearch_to_tsquery` syntax (`"exact phrase"`, `-exclude`, `or`), stemmed and weighted over title and body.
 
@@ -136,7 +139,17 @@ The requirement was team collaboration plus *selective* read-only sharing across
 
 Shared team notes mean two people *will* edit the same note at the same time, and last-write-wins silently throws one person's work away. Each note has a `version`, exposed as a strong `ETag`. Every write to an existing note (PATCH, sharing, DELETE) **must** send `If-Match`. Without it the server returns **428**, so a client can't opt out of the protection by accident. A stale version gets **412**, along with the current version so the client can re-fetch and merge.
 
-The check isn't just in application code, where two requests could both pass it before either writes. The write itself is `UPDATE ... WHERE id = $1 AND version = $2`, so Postgres guarantees exactly one of two racing writers wins. There's a test that fires real concurrent PATCHes and asserts exactly one 200 and one 412 per round. I chose this over pessimistic locks (no lock lifetime or abandoned-lock problems, and it works naturally over stateless HTTP) and over CRDT/OT merging (the right answer for real-time co-editing, but far beyond this scope).
+The check isn't just in application code, where two requests could both pass it before either writes. The write itself is `UPDATE ... WHERE id = $1 AND version = $2`, so Postgres guarantees exactly one of two racing writers wins. There's a test that fires real concurrent PATCHes and asserts exactly one 200 and one 412 per round, and exactly one revision per successful write. I chose this over pessimistic locks (no lock lifetime or abandoned-lock problems, and it works naturally over stateless HTTP) and over CRDT/OT merging (the right answer for real-time co-editing, but far beyond this scope).
+
+**Revision history builds on the same version number.** Every write appends a full snapshot to `note_revisions` (who made the change, the action, which fields changed). The revision is written **in the same SQL statement as the change**, using a data-modifying CTE (`WITH n AS (UPDATE ... RETURNING ...), rev AS (INSERT INTO note_revisions SELECT ... FROM n) SELECT ... FROM n`). A note version can't exist without its revision, and that needs no explicit transaction.
+
+- **Snapshots, not diffs.** Any version is readable from one row, at a storage cost bounded by the body size limit.
+- **Reverting appends a new version** instead of rewriting history. A revert only restores title, body and tags: it deliberately leaves team and sharing alone, because rolling back content shouldn't silently change who can see the note.
+- **History requires edit access.** A read-only viewer from another team sees only the current version, because earlier revisions may hold content that was removed *before* the note was shared.
+- **Writes that change nothing are no-ops.** They mint no version and no empty revision.
+- The migration backfills a `baseline` revision for existing notes, and I checked it against the dev database's existing data.
+
+After a 412, a client can call `GET /revisions` to see who changed what since its version.
 
 ### Also discussed: keyset pagination rather than OFFSET
 
@@ -155,7 +168,9 @@ Listing uses **keyset ("seek") pagination** on `(updated_at, id)`. The cursor is
 ## What I'd change with more time
 
 **Add**
-- **Revision history / audit log**: a `note_revisions` table written in the same transaction as each update. Then a 412 could show the user *what* changed, and team edits would be attributable.
+- **Richer conflict responses**: include the revisions since the client's version (or a field-level diff) directly in the 412 body, instead of making the client fetch `/revisions`.
+- **Revision retention**: a cap or compaction policy (e.g. keep every version for 30 days, then daily snapshots). History currently grows without bound.
+- **Body diffs in the history view**: a server-side text diff between two versions.
 - **JWKS discovery and key rotation** instead of one static PEM; key ID (`kid`) support.
 - **A team/directory lookup** (or at least stable team IDs in claims) to validate share targets and survive team renames.
 - **OpenAPI** spec generation (e.g. `utoipa`), plus request IDs, metrics and structured JSON logs.
@@ -176,7 +191,7 @@ Listing uses **keyset ("seek") pagination** on `(updated_at, id)`. The cursor is
 `just test` (or `just ci`) runs everything in Docker against the compose Postgres. `#[sqlx::test]` creates a fresh, migrated database **per test**, so tests are isolated and run in parallel.
 
 - **Unit tests (15):** access policy, widening/narrowing detection, cursor encoding, limit bounds, input normalization, `If-Match`/`If-None-Match` parsing, and PATCH's null-versus-absent `team`.
-- **End-to-end tests (18, [`tests/api.rs`](tests/api.rs))** through the real router: rejected tokens (rogue signer, expired, wrong issuer or audience), 404-not-403, team write versus shared read, owner-only moves and deletes, 428/412, a real concurrent-write race, sharing widen/narrow rules, soft delete/restore, pagination stability under inserts, filters and search, and the SQL-versus-Rust policy agreement check.
+- **End-to-end tests (22, [`tests/api.rs`](tests/api.rs))** through the real router: rejected tokens (rogue signer, expired, wrong issuer or audience), 404-not-403, team write versus shared read, owner-only moves and deletes, 428/412, a real concurrent-write race (with one revision per winning write), sharing widen/narrow rules, soft delete/restore, pagination stability under inserts, filters and search, the SQL-versus-Rust policy agreement check, and revision history (attribution, changed fields, pagination, editor-only access, revert, no-op writes).
 
 ## Project layout
 
@@ -190,7 +205,8 @@ src/
   notes/
     policy.rs        who may do what (pure, unit tested)
     model.rs         rows, request/response types, validation
-    repo.rs          SQL (all writes are version compare-and-swap)
+    repo.rs          SQL (all writes are version compare-and-swap + revision append)
+    revisions.rs     history, snapshot and revert endpoints
     pagination.rs    keyset cursor
     handlers.rs      HTTP handlers, ETag handling
   bin/mint-token.rs  dev token minting (IdP stub)
@@ -209,6 +225,7 @@ The assessment explicitly encouraged AI. This was built in a pair-programming se
   - **Selective read-only cross-team and org-wide sharing**, added to the proposed team-only model.
   - **A local, Docker-based `just ci`** instead of GitHub Actions, and no dependency on GitHub during the assessment.
   - I questioned cursor pagination as possibly resource-hungry. Claude explained that keyset cursors are stateless and cheaper than OFFSET, and we kept them, with the tradeoff written up above.
+- **After the core was done, with time to spare, I chose revision history** from Claude's list of follow-ups. Claude proposed the design (atomic snapshot in the same statement as the write, editor-only history, content-only revert) before building it.
 - **Claude wrote the code, tests, tooling and this README** under that direction. It worked in small commits, verified each step against a real Postgres in Docker (the full suite plus the demo script against the built container), and fixed what that turned up. One example: sqlx 0.9 refused runtime-built SQL strings, which led to the `concat!` approach rather than suppressing the check.
 - **I reviewed the design decisions, the rationale and the final code.** The design-choice sections reflect the reasoning we discussed, not after-the-fact justification.
 
@@ -223,3 +240,5 @@ See `git log` for the authoritative history. At the time of writing:
 5. Add end-to-end API tests against real Postgres
 6. Add example dev tokens and an end-to-end demo script
 7. Add README: design choices, tradeoffs, API reference, AI usage
+8. Add note revision history with revert
+9. Document revision history and add it to the demo

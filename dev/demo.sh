@@ -44,3 +44,9 @@ call "$DAVE" PATCH "/v1/notes/$ID" -H 'If-Match: "3"' -d '{"title":"mine"}'
 
 step "dave searches for 'replica'"
 call "$DAVE" GET "/v1/notes?q=replica&limit=5"
+
+step "bob (editor) reads the history: who changed what"
+call "$BOB" GET "/v1/notes/$ID/revisions"
+
+step "dave (read-only) cannot see history: 403"
+call "$DAVE" GET "/v1/notes/$ID/revisions"
