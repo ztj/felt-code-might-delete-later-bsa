@@ -5,3 +5,4 @@
 # It is recommended to check this file in to source control so that
 # everyone who runs the test benefits from these saved cases.
 cc 7f3b71ff960cb11c71914cec733cd1cee861f5a60bb44d7c752029a9211f67f6 # shrinks to Create(Json(Array [String("\0")]), Some("application/json"))
+cc dfb855a8350078044d7dc8920c6da682ac05b53966df93b20e42a5eec8347c5a # shrinks to Create(Json(Object {"title": String("\0")}), Some("application/json"))

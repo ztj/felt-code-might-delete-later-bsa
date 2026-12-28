@@ -218,9 +218,10 @@ These use [`proptest`](https://crates.io/crates/proptest), a single dev-dependen
 - **Pure properties (17, in the modules):** cursors round-trip, and no input, however hostile, panics the decoder. `If-Match` accepts exactly the canonical spelling of each version and never panics. Accepted tags are canonical and idempotent for arbitrary Unicode. More team memberships never reduce access. Anything that `is_narrowing` lets through without `notes:share` never raises anyone's access, and every genuine reduction counts as a narrowing.
 - **Tokens ([`tests/token_properties.rs`](tests/token_properties.rs)):** genuine tokens yield the canonical identity, and claim order and duplicates never change the principal. A token is accepted *exactly* when every identifier in it is well formed, checked against an independent restatement of the rule over arbitrary Unicode. Foreign signatures are rejected, changing any single character of a token gets it rejected, and arbitrary strings are rejected.
 
-**These tests found two real bugs**, both fixed, with their seeds committed:
+**These tests found two real bugs and one false spec claim**, all fixed, with their seeds committed:
 1. A crafted pagination cursor overflowed an `i128` multiplication. That is a panic in debug builds and a silently wrong timestamp in release builds.
 2. A NUL character (`\u0000`) in a title, body, shared team or list filter is valid JSON or query input, but Postgres `text` can't store it, so the database error surfaced as a **500**. These fields now reject NUL with a 400.
+3. Once the spec checks were in, the junk test found that the spec still called a title of `"\u0000"` valid, even though the code refuses it. The spec now states the NUL rule for titles, bodies and `q`, and the list filters (`team`, `owner`, `tag`) document the rules of the fields they match.
 
 Why not `cargo-fuzz`? Coverage-guided fuzzing needs a nightly toolchain and libFuzzer. That's a reasonable addition as a separate scheduled job, but too heavy for this build. proptest runs on stable as an ordinary `cargo test`, and its strategies produce well-formed requests, which a byte-level fuzzer would mostly fail to do.
 
@@ -306,3 +307,5 @@ See `git log` for the authoritative history. At the time of writing:
 27. Declare the code's input rules and output guarantees in the spec
 28. Check every test response against the spec
 29. Document the spec audit changes
+30. Use src/notes.rs as the notes module root
+31. State the NUL rule and list-filter rules in the spec

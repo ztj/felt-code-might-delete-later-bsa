@@ -94,6 +94,16 @@ fn parameters(op: &mut Operation) {
                     .default(Some(json!(DEFAULT_LIMIT)))
                     .into(),
             ),
+            // The list filters follow the rules of the fields they match
+            // (`ListParams::normalize`).
+            (ParameterIn::Query, "q") => {
+                Some(string_param(|o| o.pattern = Some(NO_NUL.to_owned())))
+            }
+            (ParameterIn::Query, "team" | "owner") => Some(string_param(|o| identifier(o, true))),
+            (ParameterIn::Query, "tag") => Some(string_param(|o| {
+                length(o, 1, MAX_TAG_CHARS);
+                o.pattern = Some(TAG_REQUEST.to_owned());
+            })),
             // Versions start at 1.
             (ParameterIn::Path, "version") => Some(
                 ObjectBuilder::new()
@@ -105,6 +115,12 @@ fn parameters(op: &mut Operation) {
             _ => continue,
         };
     }
+}
+
+fn string_param(constrain: impl FnOnce(&mut Object)) -> RefOr<Schema> {
+    let mut object = ObjectBuilder::new().schema_type(Type::String).build();
+    constrain(&mut object);
+    Schema::Object(object).into()
 }
 
 fn string_header(description: &str) -> RefOr<Header> {
@@ -173,8 +189,10 @@ const REQUEST_SCHEMAS: [&str; 3] = ["CreateNote", "UpdateNote", "SharingUpdate"]
 /// No C0 or C1 control characters, and something besides whitespace
 /// (requests are trimmed, so surrounding whitespace is allowed).
 const NO_CONTROLS: &str = r"^[^\u0000-\u001F\u007F-\u009F]*[^\s\u0000-\u001F\u007F-\u009F][^\u0000-\u001F\u007F-\u009F]*$";
-/// Not only whitespace: titles are trimmed, then must be non-empty.
-const NOT_BLANK: &str = r"\S";
+/// Postgres text cannot hold NUL, so the code refuses it (`model::reject_nul`).
+const NO_NUL: &str = r"^[^\u0000]*$";
+/// No NUL, and not only whitespace: titles are trimmed, then must be non-empty.
+const TITLE: &str = r"^[^\u0000]*[^\s\u0000][^\u0000]*$";
 /// See `model::normalize_tag`: letters, digits and `-_./`, trimmed in requests.
 const TAG_REQUEST: &str = r"^\s*[\p{L}\p{N}_./-]+\s*$";
 const TAG_RESPONSE: &str = r"^[\p{L}\p{N}_./-]+$";
@@ -218,9 +236,12 @@ fn constrain(name: &str, property: &mut RefOr<Schema>, request: bool) {
     match (name, schema) {
         ("title", Schema::Object(o)) => {
             length(o, 1, MAX_TITLE_CHARS);
-            o.pattern = Some(NOT_BLANK.to_owned());
+            o.pattern = Some(TITLE.to_owned());
         }
-        ("body", Schema::Object(o)) => o.max_length = Some(MAX_BODY_CHARS),
+        ("body", Schema::Object(o)) => {
+            o.max_length = Some(MAX_BODY_CHARS);
+            o.pattern = Some(NO_NUL.to_owned());
+        }
         ("excerpt", Schema::Object(o)) => {
             o.max_length = usize::try_from(EXCERPT_CHARS).ok();
         }

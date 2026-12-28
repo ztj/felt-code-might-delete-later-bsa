@@ -107,7 +107,8 @@
             "description": "Full-text search (websearch syntax: `\"exact phrase\" -excluded or`).",
             "required": false,
             "schema": {
-              "type": "string"
+              "type": "string",
+              "pattern": "^[^\\u0000]*$"
             }
           },
           {
@@ -115,7 +116,10 @@
             "in": "query",
             "required": false,
             "schema": {
-              "type": "string"
+              "type": "string",
+              "maxLength": 40,
+              "minLength": 1,
+              "pattern": "^\\s*[\\p{L}\\p{N}_./-]+\\s*$"
             }
           },
           {
@@ -123,7 +127,10 @@
             "in": "query",
             "required": false,
             "schema": {
-              "type": "string"
+              "type": "string",
+              "maxLength": 100,
+              "minLength": 1,
+              "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*[^\\s\\u0000-\\u001F\\u007F-\\u009F][^\\u0000-\\u001F\\u007F-\\u009F]*$"
             }
           },
           {
@@ -131,7 +138,10 @@
             "in": "query",
             "required": false,
             "schema": {
-              "type": "string"
+              "type": "string",
+              "maxLength": 100,
+              "minLength": 1,
+              "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*[^\\s\\u0000-\\u001F\\u007F-\\u009F][^\\u0000-\\u001F\\u007F-\\u009F]*$"
             }
           },
           {
@@ -1429,7 +1439,8 @@
         "properties": {
           "body": {
             "type": "string",
-            "maxLength": 100000
+            "maxLength": 100000,
+            "pattern": "^[^\\u0000]*$"
           },
           "tags": {
             "type": "array",
@@ -1452,7 +1463,7 @@
             "type": "string",
             "maxLength": 200,
             "minLength": 1,
-            "pattern": "\\S"
+            "pattern": "^[^\\u0000]*[^\\s\\u0000][^\\u0000]*$"
           }
         },
         "additionalProperties": false
@@ -1526,7 +1537,8 @@
           },
           "body": {
             "type": "string",
-            "maxLength": 100000
+            "maxLength": 100000,
+            "pattern": "^[^\\u0000]*$"
           },
           "created_at": {
             "type": "string",
@@ -1569,7 +1581,7 @@
             "type": "string",
             "maxLength": 200,
             "minLength": 1,
-            "pattern": "\\S"
+            "pattern": "^[^\\u0000]*[^\\s\\u0000][^\\u0000]*$"
           },
           "updated_at": {
             "type": "string",
@@ -1646,7 +1658,7 @@
             "type": "string",
             "maxLength": 200,
             "minLength": 1,
-            "pattern": "\\S"
+            "pattern": "^[^\\u0000]*[^\\s\\u0000][^\\u0000]*$"
           },
           "updated_at": {
             "type": "string",
@@ -1731,7 +1743,7 @@
                   "type": "string",
                   "maxLength": 200,
                   "minLength": 1,
-                  "pattern": "\\S"
+                  "pattern": "^[^\\u0000]*[^\\s\\u0000][^\\u0000]*$"
                 },
                 "updated_at": {
                   "type": "string",
@@ -1858,7 +1870,7 @@
             "example": "Precondition Failed",
             "maxLength": 200,
             "minLength": 1,
-            "pattern": "\\S"
+            "pattern": "^[^\\u0000]*[^\\s\\u0000][^\\u0000]*$"
           },
           "type": {
             "type": "string",
@@ -1941,7 +1953,8 @@
             "properties": {
               "body": {
                 "type": "string",
-                "maxLength": 100000
+                "maxLength": 100000,
+                "pattern": "^[^\\u0000]*$"
               },
               "note_id": {
                 "type": "string",
@@ -1974,7 +1987,7 @@
                 "type": "string",
                 "maxLength": 200,
                 "minLength": 1,
-                "pattern": "\\S"
+                "pattern": "^[^\\u0000]*[^\\s\\u0000][^\\u0000]*$"
               }
             }
           }
@@ -2033,7 +2046,8 @@
         "properties": {
           "body": {
             "type": "string",
-            "maxLength": 100000
+            "maxLength": 100000,
+            "pattern": "^[^\\u0000]*$"
           },
           "tags": {
             "type": "array",
@@ -2059,7 +2073,7 @@
             "type": "string",
             "maxLength": 200,
             "minLength": 1,
-            "pattern": "\\S"
+            "pattern": "^[^\\u0000]*[^\\s\\u0000][^\\u0000]*$"
           }
         },
         "additionalProperties": false,
