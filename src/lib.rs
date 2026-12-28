@@ -24,7 +24,7 @@ use utoipa_axum::{router::OpenApiRouter, routes};
 
 use crate::{
     auth::{JwtVerifier, Principal},
-    error::Problem,
+    error::{AppError, Problem},
     spec::Facts,
 };
 
@@ -121,6 +121,9 @@ pub fn build_app(state: AppState) -> Router {
             get(move || async move { ([(header::CONTENT_TYPE, "application/json")], spec_json) }),
         )
         .route("/docs", get(|| async { Html(SWAGGER_UI) }))
+        // Off the documented surface errors are still problem+json.
+        .fallback(|| async { AppError::NotFound })
+        .method_not_allowed_fallback(|| async { AppError::MethodNotAllowed })
         .layer(DefaultBodyLimit::max(MAX_REQUEST_BYTES))
         .layer(TraceLayer::new_for_http())
         .with_state(state)

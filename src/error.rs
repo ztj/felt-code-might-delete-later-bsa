@@ -37,6 +37,9 @@ pub enum AppError {
     /// Also used when the caller cannot see a resource, so existence is not leaked.
     #[error("resource not found")]
     NotFound,
+    /// A known path with a method it does not support.
+    #[error("method not allowed")]
+    MethodNotAllowed,
     #[error("{0}")]
     Forbidden(String),
     #[error("{0}")]
@@ -58,6 +61,7 @@ impl AppError {
         match self {
             Self::Unauthorized(_) => StatusCode::UNAUTHORIZED,
             Self::NotFound => StatusCode::NOT_FOUND,
+            Self::MethodNotAllowed => StatusCode::METHOD_NOT_ALLOWED,
             Self::Forbidden(_) => StatusCode::FORBIDDEN,
             Self::BadRequest(_) => StatusCode::BAD_REQUEST,
             Self::Conflict(_) => StatusCode::CONFLICT,

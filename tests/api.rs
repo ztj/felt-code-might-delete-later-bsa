@@ -1124,6 +1124,46 @@ async fn list_filters_by_tag_team_owner_and_search(pool: PgPool) {
 }
 
 #[sqlx::test]
+async fn errors_off_the_documented_surface_are_problems_too(pool: PgPool) {
+    let app = TestApp::new(pool);
+    let note = app.create(&alice(), json!({"title": "t"})).await;
+    let cases = [
+        (Method::GET, "/v1/nope".to_owned(), StatusCode::NOT_FOUND),
+        (Method::GET, "/v1/notes/".to_owned(), StatusCode::NOT_FOUND),
+        (Method::GET, "/nope".to_owned(), StatusCode::NOT_FOUND),
+        (
+            Method::PUT,
+            "/v1/notes".to_owned(),
+            StatusCode::METHOD_NOT_ALLOWED,
+        ),
+        (
+            Method::POST,
+            format!("/v1/notes/{}", note.id()),
+            StatusCode::METHOD_NOT_ALLOWED,
+        ),
+    ];
+    for (method, uri, expected) in cases {
+        let res = app
+            .call(method.clone(), &uri, Some(&alice()), &[], None)
+            .await;
+        assert_eq!(res.status, expected, "{method} {uri}");
+        assert_eq!(
+            res.headers[header::CONTENT_TYPE],
+            "application/problem+json",
+            "{method} {uri}"
+        );
+        assert_eq!(res.body["status"], expected.as_u16(), "{method} {uri}");
+        if expected == StatusCode::METHOD_NOT_ALLOWED {
+            // RFC 9110: a 405 says which methods would work.
+            assert!(
+                res.headers.contains_key(header::ALLOW),
+                "{method} {uri} lacks Allow"
+            );
+        }
+    }
+}
+
+#[sqlx::test]
 async fn health_check(pool: PgPool) {
     let app = TestApp::new(pool);
     let health = app.call(Method::GET, "/healthz", None, &[], None).await;
