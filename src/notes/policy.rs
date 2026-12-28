@@ -151,3 +151,87 @@ mod tests {
         assert!(!is_narrowing(false, &old, false, &["c".to_string()]));
     }
 }
+
+#[cfg(test)]
+mod properties {
+    use std::collections::BTreeSet;
+
+    use proptest::prelude::*;
+
+    use super::{Access, NoteAcl, access, is_narrowing};
+    use crate::auth::Principal;
+
+    const TEAMS: [&str; 4] = ["a", "b", "c", "d"];
+
+    fn teams() -> impl Strategy<Value = Vec<String>> {
+        prop::collection::vec(0..TEAMS.len(), 0..=TEAMS.len()).prop_map(|picked| {
+            picked
+                .into_iter()
+                .map(|i| TEAMS[i].to_owned())
+                .collect::<BTreeSet<_>>()
+                .into_iter()
+                .collect()
+        })
+    }
+
+    fn caller(teams: Vec<String>) -> Principal {
+        Principal {
+            username: "caller".into(),
+            teams,
+            perms: vec![],
+        }
+    }
+
+    proptest! {
+        /// Joining more teams can only ever add access, never remove it.
+        #[test]
+        fn more_memberships_never_reduce_access(
+            mine in teams(),
+            extra in teams(),
+            team in prop::option::of(0..TEAMS.len()),
+            org in any::<bool>(),
+            shared in teams(),
+        ) {
+            let note = NoteAcl { owner: "owner", team: team.map(|t| TEAMS[t]), org_visible: org, shared_teams: &shared };
+            let mut more = mine.clone();
+            more.extend(extra);
+            prop_assert!(access(&caller(more), note) >= access(&caller(mine), note));
+        }
+
+        /// What `is_narrowing` lets through without `notes:share` really grants
+        /// nobody anything new: no caller's access goes up.
+        #[test]
+        fn narrowing_never_grants_new_access(
+            team in prop::option::of(0..TEAMS.len()),
+            old_org in any::<bool>(),
+            old_shared in teams(),
+            new_org in any::<bool>(),
+            new_shared in teams(),
+            mine in teams(),
+        ) {
+            prop_assume!(is_narrowing(old_org, &old_shared, new_org, &new_shared));
+            let team = team.map(|t| TEAMS[t]);
+            let before = NoteAcl { owner: "owner", team, org_visible: old_org, shared_teams: &old_shared };
+            let after = NoteAcl { owner: "owner", team, org_visible: new_org, shared_teams: &new_shared };
+            let who = caller(mine);
+            prop_assert!(access(&who, after) <= access(&who, before));
+        }
+
+        /// Sharing only ever grants read: it never makes anyone an editor.
+        #[test]
+        fn sharing_never_grants_write(
+            team in prop::option::of(0..TEAMS.len()),
+            org in any::<bool>(),
+            shared in teams(),
+            mine in teams(),
+        ) {
+            let team = team.map(|t| TEAMS[t]);
+            let unshared = NoteAcl { owner: "owner", team, org_visible: false, shared_teams: &[] };
+            let shared_note = NoteAcl { owner: "owner", team, org_visible: org, shared_teams: &shared };
+            let who = caller(mine);
+            let before = access(&who, unshared);
+            let after = access(&who, shared_note);
+            prop_assert!(after == before || (before == Access::None && after == Access::Read));
+        }
+    }
+}

@@ -372,3 +372,54 @@ mod tests {
         assert_eq!(set.team, Patch::Value("ops".into()));
     }
 }
+
+#[cfg(test)]
+mod properties {
+    use std::collections::BTreeSet;
+
+    use proptest::prelude::*;
+
+    use super::{MAX_TAG_CHARS, MAX_TAGS, MAX_TITLE_CHARS, normalize_tags, validate_title};
+
+    proptest! {
+        /// Whatever arrives, accepted tags are canonical: trimmed, lowercase,
+        /// bounded, sorted, unique, and normalizing again changes nothing.
+        #[test]
+        fn accepted_tags_are_canonical(raw in prop::collection::vec(any::<String>(), 0..25)) {
+            if let Ok(tags) = normalize_tags(raw) {
+                prop_assert!(tags.len() <= MAX_TAGS);
+                prop_assert!(tags.windows(2).all(|w| w[0] < w[1]), "sorted and unique");
+                for tag in &tags {
+                    prop_assert_eq!(tag, &tag.trim().to_lowercase());
+                    prop_assert!((1..=MAX_TAG_CHARS).contains(&tag.chars().count()));
+                }
+                prop_assert_eq!(normalize_tags(tags.clone()).unwrap(), tags);
+            }
+        }
+
+        /// Tags made of allowed characters are accepted, as their lowercase set.
+        #[test]
+        fn well_formed_tags_are_accepted(raw in prop::collection::vec("[A-Za-z0-9_./-]{1,40}", 0..15)) {
+            let expected: Vec<String> = raw
+                .iter()
+                .map(|t| t.to_lowercase())
+                .collect::<BTreeSet<_>>()
+                .into_iter()
+                .collect();
+            prop_assert_eq!(normalize_tags(raw).unwrap(), expected);
+        }
+
+        #[test]
+        fn titles_are_trimmed_and_bounded(raw in any::<String>()) {
+            let trimmed = raw.trim();
+            let len = trimmed.chars().count();
+            match validate_title(&raw) {
+                Ok(title) => {
+                    prop_assert_eq!(title.as_str(), trimmed);
+                    prop_assert!((1..=MAX_TITLE_CHARS).contains(&len));
+                }
+                Err(_) => prop_assert!(len == 0 || len > MAX_TITLE_CHARS),
+            }
+        }
+    }
+}

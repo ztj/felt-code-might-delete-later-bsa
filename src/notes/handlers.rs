@@ -478,3 +478,56 @@ mod tests {
         assert!(!if_none_match_hits(&v("\"2\""), 3));
     }
 }
+
+#[cfg(test)]
+mod properties {
+    use axum::http::{HeaderMap, HeaderValue, header};
+    use proptest::{prelude::*, sample::Index};
+
+    use super::{if_none_match_hits, parse_if_match};
+    use crate::notes::etag;
+
+    fn if_match(value: &str) -> HeaderMap {
+        let mut headers = HeaderMap::new();
+        headers.insert(header::IF_MATCH, HeaderValue::from_str(value).unwrap());
+        headers
+    }
+
+    proptest! {
+        #[test]
+        fn if_match_accepts_every_strong_etag(version in any::<i64>()) {
+            prop_assert_eq!(parse_if_match(&if_match(&etag(version))).unwrap(), version);
+        }
+
+        /// Any header a client can send (visible ASCII) parses or is rejected; never panics.
+        #[test]
+        fn if_match_never_panics(value in "[ -~]{0,40}") {
+            let _ = parse_if_match(&if_match(&value));
+        }
+
+        #[test]
+        fn if_none_match_finds_the_current_etag_anywhere_in_a_list(
+            version in any::<i64>(),
+            others in prop::collection::vec(any::<i64>(), 0..5),
+            at in any::<Index>(),
+            weak in any::<bool>(),
+        ) {
+            let mut tags: Vec<String> = others.iter().map(|v| etag(*v)).collect();
+            let current = if weak { format!("W/{}", etag(version)) } else { etag(version) };
+            tags.insert(at.index(tags.len() + 1), current);
+            let value = HeaderValue::from_str(&tags.join(", ")).unwrap();
+            prop_assert!(if_none_match_hits(&value, version));
+        }
+
+        #[test]
+        fn if_none_match_misses_when_the_current_etag_is_absent(
+            version in any::<i64>(),
+            others in prop::collection::vec(any::<i64>(), 0..5),
+        ) {
+            let tags: Vec<String> =
+                others.iter().filter(|v| **v != version).map(|v| etag(*v)).collect();
+            let value = HeaderValue::from_str(&tags.join(", ")).unwrap();
+            prop_assert!(!if_none_match_hits(&value, version));
+        }
+    }
+}
