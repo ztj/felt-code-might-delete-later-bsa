@@ -259,7 +259,36 @@ pub struct Page<T> {
 
 // ---------- validation ----------
 
+/// Postgres `text` cannot hold U+0000, and valid JSON or a query string can
+/// carry it: refuse it at the edge instead of failing in the database.
+pub fn reject_nul(field: &str, value: &str) -> Result<(), AppError> {
+    if value.contains('\0') {
+        return Err(AppError::BadRequest(format!(
+            "{field} must not contain NUL characters"
+        )));
+    }
+    Ok(())
+}
+
+impl ListParams {
+    /// Check the free-text filters; `limit` and `cursor` are checked by the pager.
+    pub fn validate(&self) -> Result<(), AppError> {
+        for (field, value) in [
+            ("q", &self.q),
+            ("tag", &self.tag),
+            ("team", &self.team),
+            ("owner", &self.owner),
+        ] {
+            if let Some(v) = value {
+                reject_nul(field, v)?;
+            }
+        }
+        Ok(())
+    }
+}
+
 pub fn validate_title(raw: &str) -> Result<String, AppError> {
+    reject_nul("title", raw)?;
     let title = raw.trim();
     let len = title.chars().count();
     if len == 0 || len > MAX_TITLE_CHARS {
@@ -271,6 +300,7 @@ pub fn validate_title(raw: &str) -> Result<String, AppError> {
 }
 
 pub fn validate_body(body: String) -> Result<String, AppError> {
+    reject_nul("body", &body)?;
     if body.chars().count() > MAX_BODY_CHARS {
         return Err(AppError::BadRequest(format!(
             "body must be at most {MAX_BODY_CHARS} characters"
@@ -311,6 +341,9 @@ pub fn normalize_teams(raw: Vec<String>) -> Result<Vec<String>, AppError> {
         return Err(AppError::BadRequest(
             "team names must be 1-100 characters".into(),
         ));
+    }
+    for team in &teams {
+        reject_nul("team names", team)?;
     }
     teams.sort();
     teams.dedup();
@@ -418,7 +451,7 @@ mod properties {
                     prop_assert_eq!(title.as_str(), trimmed);
                     prop_assert!((1..=MAX_TITLE_CHARS).contains(&len));
                 }
-                Err(_) => prop_assert!(len == 0 || len > MAX_TITLE_CHARS),
+                Err(_) => prop_assert!(len == 0 || len > MAX_TITLE_CHARS || raw.contains('\0')),
             }
         }
     }

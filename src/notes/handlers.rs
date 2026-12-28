@@ -92,6 +92,7 @@ pub async fn list(
     p: Principal,
     ApiQuery(params): ApiQuery<ListParams>,
 ) -> AppResult<Json<Page<NoteSummary>>> {
+    params.validate()?;
     let limit = clamp_limit(params.limit)?;
     let after = params.cursor.as_deref().map(Cursor::decode).transpose()?;
     let mut rows = repo::list(&state.pool, &p, &params, after, limit).await?;
