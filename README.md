@@ -199,6 +199,7 @@ Listing uses **keyset ("seek") pagination** on `(updated_at, id)`. The cursor is
 **Stop doing**
 - Committing a dev private key and year-long tokens. That's fine for an assessment, but a real repo would generate them at setup (`just keys && just tokens`) and gitignore them.
 - Returning `excerpt` by truncating in SQL with a fixed length. Clients probably want a configurable or field-selectable list shape.
+- Letting Claude write all the text, I know it's painful to read but, I needed to spent my time elsewhere for this one.
 
 ## Testing
 
