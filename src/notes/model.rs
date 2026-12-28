@@ -1,0 +1,336 @@
+//! Note representations: the database row, request bodies, and responses,
+//! plus input validation/normalization.
+
+use serde::{Deserialize, Deserializer, Serialize};
+use time::OffsetDateTime;
+use uuid::Uuid;
+
+use super::policy::{self, Access, NoteAcl};
+use crate::{auth::Principal, error::AppError};
+
+pub const MAX_TITLE_CHARS: usize = 200;
+pub const MAX_BODY_CHARS: usize = 100_000;
+pub const MAX_TAGS: usize = 20;
+pub const MAX_TAG_CHARS: usize = 40;
+pub const MAX_SHARED_TEAMS: usize = 50;
+pub const EXCERPT_CHARS: usize = 280;
+
+#[derive(Debug, Clone, sqlx::FromRow)]
+pub struct NoteRow {
+    pub id: Uuid,
+    pub owner: String,
+    pub team: Option<String>,
+    pub title: String,
+    pub body: String,
+    pub tags: Vec<String>,
+    pub org_visible: bool,
+    pub shared_teams: Vec<String>,
+    pub version: i64,
+    pub created_at: OffsetDateTime,
+    pub updated_at: OffsetDateTime,
+    pub deleted_at: Option<OffsetDateTime>,
+}
+
+impl NoteRow {
+    pub fn acl(&self) -> NoteAcl<'_> {
+        NoteAcl {
+            owner: &self.owner,
+            team: self.team.as_deref(),
+            org_visible: self.org_visible,
+            shared_teams: &self.shared_teams,
+        }
+    }
+
+    pub fn access_for(&self, p: &Principal) -> Access {
+        policy::access(p, self.acl())
+    }
+}
+
+// ---------- requests ----------
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CreateNote {
+    pub title: String,
+    #[serde(default)]
+    pub body: String,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    /// Owning team; omit or null for a private note. Caller must be a member.
+    #[serde(default)]
+    pub team: Option<String>,
+}
+
+/// Partial update. Absent fields are left unchanged.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UpdateNote {
+    pub title: Option<String>,
+    pub body: Option<String>,
+    pub tags: Option<Vec<String>>,
+    /// Absent = unchanged, `null` = make private, `"team"` = move to team (owner only).
+    #[serde(default, deserialize_with = "double_option")]
+    pub team: Option<Option<String>>,
+}
+
+impl UpdateNote {
+    pub fn is_empty(&self) -> bool {
+        self.title.is_none() && self.body.is_none() && self.tags.is_none() && self.team.is_none()
+    }
+}
+
+/// Full replacement of a note's read-only sharing settings.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SharingUpdate {
+    /// Readable by every authenticated user.
+    pub org_wide: bool,
+    /// Additional teams that may read the note.
+    #[serde(default)]
+    pub teams: Vec<String>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ListParams {
+    /// Full-text search (websearch syntax: `"exact phrase" -excluded or`).
+    pub q: Option<String>,
+    pub tag: Option<String>,
+    pub team: Option<String>,
+    pub owner: Option<String>,
+    pub limit: Option<u32>,
+    pub cursor: Option<String>,
+}
+
+fn double_option<'de, D, T>(d: D) -> Result<Option<Option<T>>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Option::<T>::deserialize(d).map(Some)
+}
+
+// ---------- responses ----------
+
+#[derive(Debug, Serialize)]
+pub struct Sharing {
+    pub org_wide: bool,
+    pub teams: Vec<String>,
+}
+
+/// What the caller may do with this note, so clients need not reimplement policy.
+#[derive(Debug, Serialize)]
+pub struct CallerAccess {
+    pub level: &'static str,
+    pub can_edit: bool,
+    pub can_delete: bool,
+    pub can_share: bool,
+}
+
+impl CallerAccess {
+    fn new(access: Access, p: &Principal) -> Self {
+        Self {
+            level: access.as_str(),
+            can_edit: access >= Access::Write,
+            can_delete: access == Access::Owner,
+            can_share: access >= Access::Write && p.can_share(),
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+pub struct NoteResponse {
+    pub id: Uuid,
+    pub owner: String,
+    pub team: Option<String>,
+    pub title: String,
+    pub body: String,
+    pub tags: Vec<String>,
+    pub version: i64,
+    pub sharing: Sharing,
+    pub access: CallerAccess,
+    #[serde(with = "time::serde::rfc3339")]
+    pub created_at: OffsetDateTime,
+    #[serde(with = "time::serde::rfc3339")]
+    pub updated_at: OffsetDateTime,
+}
+
+impl NoteResponse {
+    pub fn new(row: NoteRow, p: &Principal) -> Self {
+        let access = CallerAccess::new(row.access_for(p), p);
+        Self {
+            id: row.id,
+            owner: row.owner,
+            team: row.team,
+            title: row.title,
+            body: row.body,
+            tags: row.tags,
+            version: row.version,
+            sharing: Sharing {
+                org_wide: row.org_visible,
+                teams: row.shared_teams,
+            },
+            access,
+            created_at: row.created_at,
+            updated_at: row.updated_at,
+        }
+    }
+}
+
+/// List item: like [`NoteResponse`] but with an excerpt instead of the full body.
+#[derive(Debug, Serialize)]
+pub struct NoteSummary {
+    pub id: Uuid,
+    pub owner: String,
+    pub team: Option<String>,
+    pub title: String,
+    pub excerpt: String,
+    pub tags: Vec<String>,
+    pub version: i64,
+    pub sharing: Sharing,
+    pub access: CallerAccess,
+    #[serde(with = "time::serde::rfc3339")]
+    pub created_at: OffsetDateTime,
+    #[serde(with = "time::serde::rfc3339")]
+    pub updated_at: OffsetDateTime,
+}
+
+impl NoteSummary {
+    /// `row.body` is expected to already be truncated by the list query.
+    pub fn new(row: NoteRow, p: &Principal) -> Self {
+        let full = NoteResponse::new(row, p);
+        Self {
+            id: full.id,
+            owner: full.owner,
+            team: full.team,
+            title: full.title,
+            excerpt: full.body,
+            tags: full.tags,
+            version: full.version,
+            sharing: full.sharing,
+            access: full.access,
+            created_at: full.created_at,
+            updated_at: full.updated_at,
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+pub struct Page<T> {
+    pub items: Vec<T>,
+    /// Pass as `cursor` to fetch the next page; absent on the last page.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next_cursor: Option<String>,
+}
+
+// ---------- validation ----------
+
+pub fn validate_title(raw: &str) -> Result<String, AppError> {
+    let title = raw.trim();
+    let len = title.chars().count();
+    if len == 0 || len > MAX_TITLE_CHARS {
+        return Err(AppError::BadRequest(format!(
+            "title must be 1-{MAX_TITLE_CHARS} characters"
+        )));
+    }
+    Ok(title.to_owned())
+}
+
+pub fn validate_body(body: String) -> Result<String, AppError> {
+    if body.chars().count() > MAX_BODY_CHARS {
+        return Err(AppError::BadRequest(format!(
+            "body must be at most {MAX_BODY_CHARS} characters"
+        )));
+    }
+    Ok(body)
+}
+
+/// Tags are case-insensitive labels: trimmed, lowercased, deduplicated and sorted.
+pub fn normalize_tags(raw: Vec<String>) -> Result<Vec<String>, AppError> {
+    let mut tags = Vec::with_capacity(raw.len());
+    for tag in raw {
+        let tag = tag.trim().to_lowercase();
+        let valid_chars = tag
+            .chars()
+            .all(|c| c.is_alphanumeric() || matches!(c, '-' | '_' | '.' | '/'));
+        if tag.is_empty() || tag.chars().count() > MAX_TAG_CHARS || !valid_chars {
+            return Err(AppError::BadRequest(format!(
+                "invalid tag {tag:?}: tags are 1-{MAX_TAG_CHARS} letters, digits, '-', '_', '.' or '/'"
+            )));
+        }
+        tags.push(tag);
+    }
+    tags.sort();
+    tags.dedup();
+    if tags.len() > MAX_TAGS {
+        return Err(AppError::BadRequest(format!(
+            "a note can have at most {MAX_TAGS} tags"
+        )));
+    }
+    Ok(tags)
+}
+
+/// Team identifiers come from the IdP; we only trim, dedupe and bound them.
+pub fn normalize_teams(raw: Vec<String>) -> Result<Vec<String>, AppError> {
+    let mut teams: Vec<String> = raw.into_iter().map(|t| t.trim().to_owned()).collect();
+    if teams.iter().any(|t| t.is_empty() || t.len() > 100) {
+        return Err(AppError::BadRequest(
+            "team names must be 1-100 characters".into(),
+        ));
+    }
+    teams.sort();
+    teams.dedup();
+    if teams.len() > MAX_SHARED_TEAMS {
+        return Err(AppError::BadRequest(format!(
+            "a note can be shared with at most {MAX_SHARED_TEAMS} teams"
+        )));
+    }
+    Ok(teams)
+}
+
+/// The caller may only place a note in a team they belong to.
+pub fn validate_owning_team(p: &Principal, team: Option<String>) -> Result<Option<String>, AppError> {
+    match team.map(|t| t.trim().to_owned()) {
+        None => Ok(None),
+        Some(t) if p.is_member(&t) => Ok(Some(t)),
+        Some(t) => Err(AppError::Forbidden(format!(
+            "you are not a member of team {t:?}"
+        ))),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tags_are_normalized() {
+        let tags = normalize_tags(vec![" Rust ".into(), "rust".into(), "api-design".into()]).unwrap();
+        assert_eq!(tags, vec!["api-design", "rust"]);
+    }
+
+    #[test]
+    fn bad_tags_are_rejected() {
+        assert!(normalize_tags(vec!["".into()]).is_err());
+        assert!(normalize_tags(vec!["has space".into()]).is_err());
+        assert!(normalize_tags(vec!["x".repeat(41)]).is_err());
+        assert!(normalize_tags((0..21).map(|i| format!("t{i}")).collect()).is_err());
+    }
+
+    #[test]
+    fn title_is_trimmed_and_bounded() {
+        assert_eq!(validate_title("  hi ").unwrap(), "hi");
+        assert!(validate_title("   ").is_err());
+        assert!(validate_title(&"x".repeat(201)).is_err());
+    }
+
+    #[test]
+    fn patch_distinguishes_null_team_from_absent() {
+        let absent: UpdateNote = serde_json::from_str(r#"{"title":"x"}"#).unwrap();
+        assert_eq!(absent.team, None);
+        let null: UpdateNote = serde_json::from_str(r#"{"team":null}"#).unwrap();
+        assert_eq!(null.team, Some(None));
+        let set: UpdateNote = serde_json::from_str(r#"{"team":"ops"}"#).unwrap();
+        assert_eq!(set.team, Some(Some("ops".into())));
+    }
+}
