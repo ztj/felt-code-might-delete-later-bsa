@@ -188,8 +188,8 @@ struct Me {
 )]
 async fn me(p: Principal) -> Json<Me> {
     Json(Me {
-        username: p.username,
-        teams: p.teams,
-        permissions: p.perms,
+        username: p.username().to_owned(),
+        teams: p.teams().to_vec(),
+        permissions: p.perms().to_vec(),
     })
 }

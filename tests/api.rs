@@ -277,6 +277,53 @@ async fn me_reflects_token_claims(pool: PgPool) {
 }
 
 #[sqlx::test]
+async fn malformed_identity_claims_are_rejected(pool: PgPool) {
+    let app = TestApp::new(pool);
+    let too_long = "x".repeat(101);
+    let many_teams: Vec<String> = (0..101).map(|i| format!("team{i}")).collect();
+    let many: Vec<&str> = many_teams.iter().map(String::as_str).collect();
+    let cases: [(&str, &[&str], &[&str]); 11] = [
+        ("", &["platform"], &[]),
+        (" alice", &["platform"], &[]),
+        ("alice\n", &["platform"], &[]),
+        ("al\u{0}ice", &["platform"], &[]),
+        ("al\u{7}ice", &["platform"], &[]),
+        (&too_long, &["platform"], &[]),
+        ("alice", &[""], &[]),
+        ("alice", &["platform "], &[]),
+        ("alice", &["plat\u{0}form"], &[]),
+        ("alice", &[], &["notes:share\u{1b}"]),
+        ("alice", &many, &[]),
+    ];
+    for (sub, teams, perms) in cases {
+        let rejected = app.get(&mint(sub, teams, perms, 300), "/v1/me").await;
+        assert_eq!(
+            rejected.status,
+            StatusCode::UNAUTHORIZED,
+            "accepted sub={sub:?} teams={teams:?} perms={perms:?}"
+        );
+        let detail = rejected.body["detail"].as_str().unwrap();
+        assert!(detail.starts_with("malformed token claims"), "{detail}");
+    }
+}
+
+#[sqlx::test]
+async fn equivalent_tokens_yield_the_same_identity(pool: PgPool) {
+    let app = TestApp::new(pool);
+    let messy = mint(
+        "bob",
+        &["platform", "ops", "platform"],
+        &["b:x", "a:y", "b:x"],
+        300,
+    );
+    let tidy = mint("bob", &["ops", "platform"], &["a:y", "b:x"], 300);
+    let expected =
+        json!({"username": "bob", "teams": ["ops", "platform"], "permissions": ["a:y", "b:x"]});
+    assert_eq!(app.get(&messy, "/v1/me").await.body, expected);
+    assert_eq!(app.get(&tidy, "/v1/me").await.body, expected);
+}
+
+#[sqlx::test]
 async fn request_bodies_must_be_json_objects(pool: PgPool) {
     let app = TestApp::new(pool);
     for body in [
@@ -318,6 +365,67 @@ async fn request_bodies_must_be_json_objects(pool: PgPool) {
     assert_eq!(unchanged.etag(), "\"1\"");
     assert_eq!(unchanged.body["team"], "platform");
     assert_eq!(unchanged.body["sharing"]["org_wide"], false);
+}
+
+#[sqlx::test]
+async fn request_identifiers_follow_the_claim_rules(pool: PgPool) {
+    let app = TestApp::new(pool);
+    // A malformed team is a 400, not a membership question (403).
+    let bad_team = app
+        .call(
+            Method::POST,
+            "/v1/notes",
+            Some(&alice()),
+            &[],
+            Some(json!({"title": "t", "team": "plat\u{1}form"})),
+        )
+        .await;
+    assert_eq!(
+        bad_team.status,
+        StatusCode::BAD_REQUEST,
+        "{}",
+        bad_team.body
+    );
+
+    let note = app
+        .create(
+            &alice(),
+            json!({"title": "t", "team": "platform", "tags": ["ops"]}),
+        )
+        .await;
+    let bad_share = app
+        .share(
+            &alice(),
+            &note.id(),
+            "\"1\"",
+            json!({"org_wide": false, "teams": ["op\u{7}s"]}),
+        )
+        .await;
+    assert_eq!(
+        bad_share.status,
+        StatusCode::BAD_REQUEST,
+        "{}",
+        bad_share.body
+    );
+
+    for query in [
+        "team=%07",
+        "owner=%20%20",
+        "tag=has%20space",
+        "owner=al%00ice",
+    ] {
+        let rejected = app.get(&alice(), &format!("/v1/notes?{query}")).await;
+        assert_eq!(
+            rejected.status,
+            StatusCode::BAD_REQUEST,
+            "accepted ?{query}"
+        );
+    }
+    // Filters are canonicalized like the values they match.
+    for query in ["tag=%20OPS%20", "owner=%20alice%20", "team=platform%20"] {
+        let found = app.list_all_ids(&alice(), &format!("&{query}")).await;
+        assert_eq!(found, [note.id()], "?{query}");
+    }
 }
 
 // ---------- create / read ----------

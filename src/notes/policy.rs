@@ -39,7 +39,7 @@ pub struct NoteAcl<'a> {
 }
 
 pub fn access(p: &Principal, note: NoteAcl<'_>) -> Access {
-    if note.owner == p.username {
+    if note.owner == p.username() {
         Access::Owner
     } else if note.team.is_some_and(|t| p.is_member(t)) {
         Access::Write
@@ -65,13 +65,15 @@ pub fn is_narrowing(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::auth::IdentityClaims;
 
     fn principal(name: &str, teams: &[&str]) -> Principal {
-        Principal {
-            username: name.into(),
+        Principal::from_claims(IdentityClaims {
+            sub: name.into(),
             teams: teams.iter().map(ToString::to_string).collect(),
             perms: vec![],
-        }
+        })
+        .unwrap()
     }
 
     fn acl<'a>(
@@ -159,7 +161,7 @@ mod properties {
     use proptest::prelude::*;
 
     use super::{Access, NoteAcl, access, is_narrowing};
-    use crate::auth::Principal;
+    use crate::auth::{IdentityClaims, Principal};
 
     const TEAMS: [&str; 4] = ["a", "b", "c", "d"];
 
@@ -175,11 +177,12 @@ mod properties {
     }
 
     fn caller(teams: Vec<String>) -> Principal {
-        Principal {
-            username: "caller".into(),
+        Principal::from_claims(IdentityClaims {
+            sub: "caller".into(),
             teams,
             perms: vec![],
-        }
+        })
+        .unwrap()
     }
 
     proptest! {

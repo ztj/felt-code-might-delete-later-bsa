@@ -221,7 +221,7 @@ pub async fn revert(
         return Ok(note_response(current, &p));
     }
     let audit = Audit {
-        editor: &p.username,
+        editor: p.username(),
         action: RevisionAction::Reverted,
         changed,
     };

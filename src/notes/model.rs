@@ -7,7 +7,10 @@ use utoipa::{IntoParams, ToSchema};
 use uuid::Uuid;
 
 use super::policy::{self, Access, NoteAcl};
-use crate::{auth::Principal, error::AppError};
+use crate::{
+    auth::{Principal, check_identifier},
+    error::AppError,
+};
 
 pub const MAX_TITLE_CHARS: usize = 200;
 pub const MAX_BODY_CHARS: usize = 100_000;
@@ -271,19 +274,27 @@ pub fn reject_nul(field: &str, value: &str) -> Result<(), AppError> {
 }
 
 impl ListParams {
-    /// Check the free-text filters; `limit` and `cursor` are checked by the pager.
-    pub fn validate(&self) -> Result<(), AppError> {
-        for (field, value) in [
-            ("q", &self.q),
-            ("tag", &self.tag),
-            ("team", &self.team),
-            ("owner", &self.owner),
-        ] {
-            if let Some(v) = value {
-                reject_nul(field, v)?;
-            }
+    /// Canonicalize the filters with the same rules as the values they match:
+    /// tags as tags, `team` and `owner` as identifiers. `limit` and `cursor`
+    /// are checked by the pager.
+    pub fn normalize(self) -> Result<Self, AppError> {
+        let identifier = |what: &str, raw: Option<String>| {
+            raw.map(|v| {
+                let v = v.trim().to_owned();
+                check_identifier(what, &v).map_err(AppError::BadRequest)?;
+                Ok::<_, AppError>(v)
+            })
+            .transpose()
+        };
+        if let Some(q) = &self.q {
+            reject_nul("q", q)?;
         }
-        Ok(())
+        Ok(Self {
+            tag: self.tag.as_deref().map(normalize_tag).transpose()?,
+            team: identifier("team", self.team)?,
+            owner: identifier("owner", self.owner)?,
+            ..self
+        })
     }
 }
 
@@ -309,21 +320,26 @@ pub fn validate_body(body: String) -> Result<String, AppError> {
     Ok(body)
 }
 
-/// Tags are case-insensitive labels: trimmed, lowercased, deduplicated and sorted.
-pub fn normalize_tags(raw: Vec<String>) -> Result<Vec<String>, AppError> {
-    let mut tags = Vec::with_capacity(raw.len());
-    for tag in raw {
-        let tag = tag.trim().to_lowercase();
-        let valid_chars = tag
-            .chars()
-            .all(|c| c.is_alphanumeric() || matches!(c, '-' | '_' | '.' | '/'));
-        if tag.is_empty() || tag.chars().count() > MAX_TAG_CHARS || !valid_chars {
-            return Err(AppError::BadRequest(format!(
-                "invalid tag {tag:?}: tags are 1-{MAX_TAG_CHARS} letters, digits, '-', '_', '.' or '/'"
-            )));
-        }
-        tags.push(tag);
+/// A tag is a case-insensitive label: trimmed and lowercased.
+pub fn normalize_tag(raw: &str) -> Result<String, AppError> {
+    let tag = raw.trim().to_lowercase();
+    let valid_chars = tag
+        .chars()
+        .all(|c| c.is_alphanumeric() || matches!(c, '-' | '_' | '.' | '/'));
+    if tag.is_empty() || tag.chars().count() > MAX_TAG_CHARS || !valid_chars {
+        return Err(AppError::BadRequest(format!(
+            "invalid tag {tag:?}: tags are 1-{MAX_TAG_CHARS} letters, digits, '-', '_', '.' or '/'"
+        )));
     }
+    Ok(tag)
+}
+
+/// A note's tags: each normalized, then deduplicated and sorted.
+pub fn normalize_tags(raw: &[String]) -> Result<Vec<String>, AppError> {
+    let mut tags = raw
+        .iter()
+        .map(|t| normalize_tag(t))
+        .collect::<Result<Vec<_>, _>>()?;
     tags.sort();
     tags.dedup();
     if tags.len() > MAX_TAGS {
@@ -334,16 +350,12 @@ pub fn normalize_tags(raw: Vec<String>) -> Result<Vec<String>, AppError> {
     Ok(tags)
 }
 
-/// Team identifiers come from the `IdP`; we only trim, dedupe and bound them.
+/// Share targets: team identifiers as the `IdP` issues them (see
+/// [`check_identifier`]), trimmed, deduplicated and sorted.
 pub fn normalize_teams(raw: Vec<String>) -> Result<Vec<String>, AppError> {
     let mut teams: Vec<String> = raw.into_iter().map(|t| t.trim().to_owned()).collect();
-    if teams.iter().any(|t| t.is_empty() || t.len() > 100) {
-        return Err(AppError::BadRequest(
-            "team names must be 1-100 characters".into(),
-        ));
-    }
     for team in &teams {
-        reject_nul("team names", team)?;
+        check_identifier("team names", team).map_err(AppError::BadRequest)?;
     }
     teams.sort();
     teams.dedup();
@@ -360,12 +372,16 @@ pub fn validate_owning_team(
     p: &Principal,
     team: Option<String>,
 ) -> Result<Option<String>, AppError> {
-    match team.map(|t| t.trim().to_owned()) {
-        None => Ok(None),
-        Some(t) if p.is_member(&t) => Ok(Some(t)),
-        Some(t) => Err(AppError::Forbidden(format!(
-            "you are not a member of team {t:?}"
-        ))),
+    let Some(team) = team.map(|t| t.trim().to_owned()) else {
+        return Ok(None);
+    };
+    check_identifier("team", &team).map_err(AppError::BadRequest)?;
+    if p.is_member(&team) {
+        Ok(Some(team))
+    } else {
+        Err(AppError::Forbidden(format!(
+            "you are not a member of team {team:?}"
+        )))
     }
 }
 
@@ -375,17 +391,16 @@ mod tests {
 
     #[test]
     fn tags_are_normalized() {
-        let tags =
-            normalize_tags(vec![" Rust ".into(), "rust".into(), "api-design".into()]).unwrap();
+        let tags = normalize_tags(&[" Rust ".into(), "rust".into(), "api-design".into()]).unwrap();
         assert_eq!(tags, vec!["api-design", "rust"]);
     }
 
     #[test]
     fn bad_tags_are_rejected() {
-        assert!(normalize_tags(vec![String::new()]).is_err());
-        assert!(normalize_tags(vec!["has space".into()]).is_err());
-        assert!(normalize_tags(vec!["x".repeat(41)]).is_err());
-        assert!(normalize_tags((0..21).map(|i| format!("t{i}")).collect()).is_err());
+        assert!(normalize_tags(&[String::new()]).is_err());
+        assert!(normalize_tags(&["has space".into()]).is_err());
+        assert!(normalize_tags(&["x".repeat(41)]).is_err());
+        assert!(normalize_tags(&(0..21).map(|i| format!("t{i}")).collect::<Vec<_>>()).is_err());
     }
 
     #[test]
@@ -419,14 +434,14 @@ mod properties {
         /// bounded, sorted, unique, and normalizing again changes nothing.
         #[test]
         fn accepted_tags_are_canonical(raw in prop::collection::vec(any::<String>(), 0..25)) {
-            if let Ok(tags) = normalize_tags(raw) {
+            if let Ok(tags) = normalize_tags(&raw) {
                 prop_assert!(tags.len() <= MAX_TAGS);
                 prop_assert!(tags.windows(2).all(|w| w[0] < w[1]), "sorted and unique");
                 for tag in &tags {
                     prop_assert_eq!(tag, &tag.trim().to_lowercase());
                     prop_assert!((1..=MAX_TAG_CHARS).contains(&tag.chars().count()));
                 }
-                prop_assert_eq!(normalize_tags(tags.clone()).unwrap(), tags);
+                prop_assert_eq!(normalize_tags(&tags).unwrap(), tags);
             }
         }
 
@@ -439,7 +454,7 @@ mod properties {
                 .collect::<BTreeSet<_>>()
                 .into_iter()
                 .collect();
-            prop_assert_eq!(normalize_tags(raw).unwrap(), expected);
+            prop_assert_eq!(normalize_tags(&raw).unwrap(), expected);
         }
 
         #[test]

@@ -19,6 +19,35 @@ use crate::{AppState, error::AppError};
 /// (to specific other teams, or to everyone).
 pub const PERM_SHARE: &str = "notes:share";
 
+/// Longest username, team or permission name, in characters.
+pub const MAX_IDENTIFIER_CHARS: usize = 100;
+/// Most teams, or permissions, one token may carry.
+pub const MAX_CLAIM_ENTRIES: usize = 100;
+
+/// Check that `value` is a well-formed identifier: a username, team or
+/// permission name. These are compared and stored exactly, so anything that
+/// could make two spellings of one name, or smuggle in invisible state, is
+/// refused: 1-[`MAX_IDENTIFIER_CHARS`] characters, no leading or trailing
+/// whitespace, no control characters.
+///
+/// # Errors
+///
+/// A message naming `what` and the broken rule.
+pub fn check_identifier(what: &str, value: &str) -> Result<(), String> {
+    let len = value.chars().count();
+    if len == 0 || len > MAX_IDENTIFIER_CHARS {
+        Err(format!(
+            "{what} must be 1-{MAX_IDENTIFIER_CHARS} characters"
+        ))
+    } else if value.trim() != value {
+        Err(format!("{what} must not start or end with whitespace"))
+    } else if value.chars().any(char::is_control) {
+        Err(format!("{what} must not contain control characters"))
+    } else {
+        Ok(())
+    }
+}
+
 /// The identity-bearing claims this service reads from a token.
 /// Standard claims (`exp`, `iss`, `aud`, `nbf`) are checked by the verifier.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -32,14 +61,49 @@ pub struct IdentityClaims {
 }
 
 /// The authenticated caller of a request.
+///
+/// Built only by [`Principal::from_claims`], so every principal is canonical:
+/// valid identifiers, and teams and permissions sorted without duplicates.
+/// Two tokens naming the same identity always yield the same principal.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Principal {
-    pub username: String,
-    pub teams: Vec<String>,
-    pub perms: Vec<String>,
+    username: String,
+    teams: Vec<String>,
+    perms: Vec<String>,
 }
 
 impl Principal {
+    /// Validate and canonicalize a token's identity claims.
+    ///
+    /// # Errors
+    ///
+    /// A message naming the first malformed claim.
+    pub fn from_claims(claims: IdentityClaims) -> Result<Self, String> {
+        check_identifier("sub", &claims.sub)?;
+        Ok(Self {
+            username: claims.sub,
+            teams: canonical_set("teams", claims.teams)?,
+            perms: canonical_set("perms", claims.perms)?,
+        })
+    }
+
+    #[must_use]
+    pub fn username(&self) -> &str {
+        &self.username
+    }
+
+    /// Sorted, without duplicates.
+    #[must_use]
+    pub fn teams(&self) -> &[String] {
+        &self.teams
+    }
+
+    /// Sorted, without duplicates.
+    #[must_use]
+    pub fn perms(&self) -> &[String] {
+        &self.perms
+    }
+
     #[must_use]
     pub fn is_member(&self, team: &str) -> bool {
         self.teams.iter().any(|t| t == team)
@@ -49,6 +113,20 @@ impl Principal {
     pub fn can_share(&self) -> bool {
         self.perms.iter().any(|p| p == PERM_SHARE)
     }
+}
+
+/// Validate each entry, then sort and deduplicate: order and repetition in a
+/// token carry no meaning, so they are not kept as state.
+fn canonical_set(what: &str, mut entries: Vec<String>) -> Result<Vec<String>, String> {
+    if entries.len() > MAX_CLAIM_ENTRIES {
+        return Err(format!("{what} has more than {MAX_CLAIM_ENTRIES} entries"));
+    }
+    for entry in &entries {
+        check_identifier(&format!("each of {what}"), entry)?;
+    }
+    entries.sort();
+    entries.dedup();
+    Ok(entries)
 }
 
 pub struct JwtVerifier {
@@ -79,21 +157,16 @@ impl JwtVerifier {
     /// # Errors
     ///
     /// [`AppError::Unauthorized`] if the token is malformed, signed by another
-    /// key, expired, for another issuer or audience, or has an empty subject.
+    /// key, expired, for another issuer or audience, or carries a malformed
+    /// identity (see [`Principal::from_claims`]).
     pub fn verify(&self, token: &str) -> Result<Principal, AppError> {
         let data = decode::<IdentityClaims>(token, &self.key, &self.validation).map_err(|e| {
             tracing::debug!(error = %e, "rejected token");
             AppError::Unauthorized("invalid or expired token".into())
         })?;
-        let claims = data.claims;
-        let username = claims.sub.trim();
-        if username.is_empty() {
-            return Err(AppError::Unauthorized("token has an empty subject".into()));
-        }
-        Ok(Principal {
-            username: username.to_owned(),
-            teams: claims.teams,
-            perms: claims.perms,
+        Principal::from_claims(data.claims).map_err(|reason| {
+            tracing::debug!(%reason, "rejected token claims");
+            AppError::Unauthorized(format!("malformed token claims: {reason}"))
         })
     }
 }

@@ -244,11 +244,11 @@ pub async fn list(
     );
 
     qb.push(" AND (owner = ")
-        .push_bind(p.username.clone())
+        .push_bind(p.username().to_owned())
         .push(" OR team = ANY(")
-        .push_bind(p.teams.clone())
+        .push_bind(p.teams().to_vec())
         .push(") OR org_visible OR shared_teams && ")
-        .push_bind(p.teams.clone())
+        .push_bind(p.teams().to_vec())
         .push(")");
 
     if let Some(q) = params.q.as_deref().map(str::trim).filter(|q| !q.is_empty()) {
@@ -257,8 +257,7 @@ pub async fn list(
             .push(")");
     }
     if let Some(tag) = &params.tag {
-        qb.push(" AND tags @> ")
-            .push_bind(vec![tag.trim().to_lowercase()]);
+        qb.push(" AND tags @> ").push_bind(vec![tag.clone()]);
     }
     if let Some(team) = &params.team {
         qb.push(" AND team = ").push_bind(team.clone());

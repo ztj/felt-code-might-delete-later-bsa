@@ -109,11 +109,11 @@ pub async fn create(
     ApiJson(req): ApiJson<CreateNote>,
 ) -> AppResult<Response> {
     let note = NewNote {
-        owner: p.username.clone(),
+        owner: p.username().to_owned(),
         team: validate_owning_team(&p, req.team)?,
         title: validate_title(&req.title)?,
         body: validate_body(req.body)?,
-        tags: normalize_tags(req.tags)?,
+        tags: normalize_tags(&req.tags)?,
     };
     let row = repo::insert(&state.pool, note).await?;
     let location = format!("/v1/notes/{}", row.id);
@@ -143,7 +143,7 @@ pub async fn list(
     p: Principal,
     ApiQuery(params): ApiQuery<ListParams>,
 ) -> AppResult<Json<Page<NoteSummary>>> {
-    params.validate()?;
+    let params = params.normalize()?;
     let limit = clamp_limit(params.limit)?;
     let after = params.cursor.as_deref().map(Cursor::decode).transpose()?;
     let mut rows = repo::list(&state.pool, &p, &params, after, limit).await?;
@@ -259,7 +259,7 @@ pub async fn update(
             None => current.body.clone(),
         },
         tags: match req.tags {
-            Some(t) => normalize_tags(t)?,
+            Some(t) => normalize_tags(&t)?,
             None => current.tags.clone(),
         },
         team,
@@ -272,7 +272,7 @@ pub async fn update(
         return Ok(note_response(current, &p));
     }
     let audit = Audit {
-        editor: &p.username,
+        editor: p.username(),
         action: RevisionAction::Edited,
         changed,
     };
@@ -312,7 +312,7 @@ pub async fn delete(
         ));
     }
     check_version(&current, expected)?;
-    match repo::soft_delete(&state.pool, id, expected, &p.username).await? {
+    match repo::soft_delete(&state.pool, id, expected, p.username()).await? {
         Some(_) => Ok(StatusCode::NO_CONTENT),
         None => Err(lost_race(&state, id).await),
     }
@@ -341,12 +341,12 @@ pub async fn restore(
 ) -> AppResult<Response> {
     let deleted = repo::find(&state.pool, id)
         .await?
-        .filter(|r| r.owner == p.username)
+        .filter(|r| r.owner == p.username())
         .ok_or(AppError::NotFound)?;
     if deleted.deleted_at.is_none() {
         return Err(AppError::Conflict("note is not deleted".into()));
     }
-    match repo::restore(&state.pool, id, &p.username).await? {
+    match repo::restore(&state.pool, id, p.username()).await? {
         Some(row) => Ok(note_response(row, &p)),
         None => Err(AppError::Conflict("note is not deleted".into())),
     }
@@ -407,7 +407,7 @@ pub async fn update_sharing(
         return Ok(note_response(current, &p));
     }
     let audit = Audit {
-        editor: &p.username,
+        editor: p.username(),
         action: RevisionAction::Shared,
         changed: vec!["sharing"],
     };
