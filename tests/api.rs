@@ -92,7 +92,7 @@ impl TestApp {
         let status = res.status();
         let headers = res.headers().clone();
         let bytes = res.into_body().collect().await.unwrap().to_bytes();
-        support::check_response(&method, uri, status, &headers, &bytes);
+        support::check_response(true, &method, uri, status, &headers, &bytes);
         let body = if bytes.is_empty() {
             Value::Null
         } else {
@@ -124,7 +124,7 @@ impl TestApp {
         let status = res.status();
         let headers = res.headers().clone();
         let bytes = res.into_body().collect().await.unwrap().to_bytes();
-        support::check_response(&Method::POST, uri, status, &headers, &bytes);
+        support::check_response(true, &Method::POST, uri, status, &headers, &bytes);
         Resp {
             status,
             headers,
@@ -444,8 +444,16 @@ async fn request_identifiers_follow_the_claim_rules(pool: PgPool) {
         "owner=%20%20",
         "tag=has%20space",
         "owner=al%00ice",
+        // A letter, but it lowercases to `i` and a combining dot.
+        "tag=%C4%B0",
     ] {
-        let rejected = app.get(&alice(), &format!("/v1/notes?{query}")).await;
+        let uri = format!("/v1/notes?{query}");
+        // The spec must not promise what the code refuses.
+        assert!(
+            support::target_conforms(&Method::GET, &uri).is_err(),
+            "spec accepts ?{query}"
+        );
+        let rejected = app.get(&alice(), &uri).await;
         assert_eq!(
             rejected.status,
             StatusCode::BAD_REQUEST,
@@ -1089,6 +1097,7 @@ async fn keyset_pagination_is_stable_under_inserts(pool: PgPool) {
         app.get(&alice(), "/v1/notes?limit=1000").await.status,
         StatusCode::BAD_REQUEST
     );
+    assert!(support::target_conforms(&Method::GET, "/v1/notes?limit=1000").is_err());
 }
 
 #[sqlx::test]
@@ -1152,6 +1161,7 @@ async fn list_filters_by_tag_team_owner_and_search(pool: PgPool) {
 
     let bogus = app.get(&bob(), "/v1/notes?bogus=1").await;
     assert_eq!(bogus.status, StatusCode::BAD_REQUEST);
+    assert!(support::target_conforms(&Method::GET, "/v1/notes?bogus=1").is_err());
     let listing = app.get(&bob(), "/v1/notes").await;
     assert!(listing.body["items"][0]["excerpt"].is_string());
     assert!(listing.body["items"][0].get("body").is_none());

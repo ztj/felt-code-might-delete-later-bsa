@@ -57,20 +57,129 @@ pub fn request_conforms(name: &str, body: &Value) -> Result<(), String> {
     )
 }
 
-/// Check one response. `uri` may carry a query string.
+/// Whether a request's path and query parameters are valid by the spec.
+/// (Headers and bodies are checked separately.) A parameter the spec does
+/// not list, or one given twice, is not valid. Integers must be written in
+/// canonical decimal, so this is at least as strict as the spec.
+///
+/// # Errors
+///
+/// The first rule the request target breaks.
+pub fn target_conforms(method: &Method, uri: &str) -> Result<(), String> {
+    let (path, query) = uri.split_once('?').unwrap_or((uri, ""));
+    let (template, item) = find_path(path).ok_or("no such path")?;
+    let op = item
+        .get(method.as_str().to_lowercase())
+        .ok_or("no such operation")?;
+    let params: Vec<&Value> = op["parameters"].as_array().into_iter().flatten().collect();
+
+    for (t, segment) in template.split('/').zip(path.split('/')) {
+        if let Some(name) = t.strip_prefix('{').and_then(|t| t.strip_suffix('}')) {
+            parameter(&params, "path", name, &decode(segment, false)?)?;
+        }
+    }
+    let given = query_params(query)?;
+    let mut seen = HashSet::new();
+    for (name, value) in &given {
+        if !seen.insert(name.as_str()) {
+            return Err(format!("query parameter {name} given twice"));
+        }
+        parameter(&params, "query", name, value)?;
+    }
+    for p in params
+        .iter()
+        .filter(|p| p["in"] == "query" && p["required"] == true)
+    {
+        let name = p["name"].as_str().unwrap_or_default();
+        if !seen.contains(name) {
+            return Err(format!("required query parameter {name} is missing"));
+        }
+    }
+    Ok(())
+}
+
+fn query_params(query: &str) -> Result<Vec<(String, String)>, String> {
+    query
+        .split('&')
+        .filter(|pair| !pair.is_empty())
+        .map(|pair| {
+            let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
+            Ok((decode(k, true)?, decode(v, true)?))
+        })
+        .collect()
+}
+
+/// Percent-decoding, with `+` as a space in query strings (form encoding).
+fn decode(raw: &str, form: bool) -> Result<String, String> {
+    let mut bytes = Vec::with_capacity(raw.len());
+    let mut rest = raw.as_bytes();
+    while let Some((&b, tail)) = rest.split_first() {
+        rest = tail;
+        match b {
+            b'+' if form => bytes.push(b' '),
+            b'%' => {
+                let byte = tail
+                    .get(..2)
+                    .and_then(|hex| std::str::from_utf8(hex).ok())
+                    .and_then(|hex| u8::from_str_radix(hex, 16).ok())
+                    .ok_or("bad percent-encoding")?;
+                bytes.push(byte);
+                rest = &tail[2..];
+            }
+            _ => bytes.push(b),
+        }
+    }
+    String::from_utf8(bytes).map_err(|_| "percent-encoding is not UTF-8".to_owned())
+}
+
+fn parameter(params: &[&Value], location: &str, name: &str, raw: &str) -> Result<(), String> {
+    let param = params
+        .iter()
+        .find(|p| p["in"] == location && p["name"] == name)
+        .ok_or_else(|| format!("{location} parameter {name} is not documented"))?;
+    let schema = &param["schema"];
+    let value = if resolve(schema)["type"] == "integer" {
+        raw.parse::<i64>()
+            .ok()
+            .filter(|n| n.to_string() == raw)
+            .map(Value::from)
+            .ok_or_else(|| format!("{name}={raw:?} is not an integer"))?
+    } else {
+        Value::String(raw.to_owned())
+    };
+    validate(&value, schema, &format!("{location} parameter {name}"))
+}
+
+/// Check one exchange. `uri` may carry a query string.
+///
+/// `well_formed`: the test writes its requests to be valid, so any request
+/// the service accepts (2xx or 304) must be valid by the spec too. Junk
+/// input passes `false`: the service may accept it in spellings the spec
+/// does not promise (`limit=05`).
 ///
 /// # Panics
 ///
 /// With a message naming the operation and the broken claim.
 pub fn check_response(
+    well_formed: bool,
     method: &Method,
     uri: &str,
     status: StatusCode,
     headers: &HeaderMap,
     body: &[u8],
 ) {
+    // Served outside the API surface: the document and its UI.
+    if matches!(uri, "/openapi.json" | "/docs") {
+        return;
+    }
     if let Err(problem) = conformance(method, uri, status, headers, body) {
         panic!("spec conformance: {method} {uri} -> {status}: {problem}");
+    }
+    if well_formed
+        && (status.is_success() || status == StatusCode::NOT_MODIFIED)
+        && let Err(problem) = target_conforms(method, uri)
+    {
+        panic!("spec conformance: {method} {uri} was accepted ({status}), but {problem}");
     }
 }
 
@@ -87,10 +196,6 @@ fn conformance(
         .and_then(|v| v.to_str().ok())
         .map(|v| v.split(';').next().unwrap_or_default().trim().to_owned());
 
-    // Served outside the API surface: the document and its UI.
-    if matches!(path, "/openapi.json" | "/docs") {
-        return Ok(());
-    }
     let Some((template, item)) = find_path(path) else {
         return off_surface(status, content_type.as_deref(), body, StatusCode::NOT_FOUND);
     };
@@ -348,7 +453,9 @@ fn string(s: &str, rules: &serde_json::Map<String, Value>, at: &str) -> Result<(
         return Err(format!("{at}: {s:?} does not match {pattern}"));
     }
     match rules.get("format").and_then(Value::as_str) {
-        Some("uuid") if s.parse::<uuid::Uuid>().is_err() => Err(format!("{at}: not a uuid")),
+        Some("uuid") if s.len() != 36 || s.parse::<uuid::Uuid>().is_err() => {
+            Err(format!("{at}: not a uuid"))
+        }
         Some("date-time")
             if time::OffsetDateTime::parse(s, &time::format_description::well_known::Rfc3339)
                 .is_err() =>

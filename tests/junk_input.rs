@@ -10,7 +10,7 @@ use std::sync::Arc;
 use axum::{
     Router,
     body::Body,
-    http::{Method, Request, header},
+    http::{Method, Request, StatusCode, header},
 };
 use http_body_util::BodyExt;
 use notes_service::{
@@ -99,7 +99,14 @@ fn query() -> impl Strategy<Value = String> {
         3 => prop::sample::select(QUERY_KEYS.to_vec()).prop_map(String::from),
         1 => "[a-z]{1,6}",
     ];
-    prop::collection::vec((key, ".{0,20}"), 0..4).prop_map(|pairs| {
+    // Plausible values too, so valid queries are common enough to check
+    // that the spec's idea of valid matches the code's.
+    let value = prop_oneof![
+        2 => ".{0,20}",
+        1 => (-5i64..1000).prop_map(|n| n.to_string()),
+        1 => "[a-z][a-z0-9-]{0,8}",
+    ];
+    prop::collection::vec((key, value), 0..4).prop_map(|pairs| {
         pairs
             .iter()
             .map(|(k, v)| format!("{k}={}", percent_encode(v)))
@@ -239,7 +246,7 @@ async fn check(router: &Router, token: &str, note: &str, probe: &Probe) {
     let headers = res.headers().clone();
     let bytes = res.into_body().collect().await.unwrap().to_bytes();
     let text = String::from_utf8_lossy(&bytes);
-    support::check_response(&method, &uri, status, &headers, &bytes);
+    support::check_response(false, &method, &uri, status, &headers, &bytes);
 
     assert!(!status.is_server_error(), "{status}: {text}");
     if status.is_client_error() {
@@ -251,7 +258,23 @@ async fn check(router: &Router, token: &str, note: &str, probe: &Probe) {
         let problem: Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(problem["status"], status.as_u16(), "{text}");
     }
-    // Conversely, a create the spec calls valid must not be refused as bad input.
+    spec_valid_is_not_refused(probe, &method, &uri, status, &text);
+    if must_be_refused_as_non_object {
+        assert_eq!(status.as_u16(), 400, "{text}");
+        assert!(text.contains("expected a JSON object"), "{text}");
+    }
+}
+
+/// What the spec calls valid must not be refused as bad input: the
+/// converse of checking the responses against it.
+fn spec_valid_is_not_refused(
+    probe: &Probe,
+    method: &Method,
+    uri: &str,
+    status: StatusCode,
+    text: &str,
+) {
+    // A create with a spec-valid body.
     if let Probe::Create(Payload::Json(v), Some("application/json")) = probe
         && support::request_conforms("CreateNote", v).is_ok()
     {
@@ -260,9 +283,25 @@ async fn check(router: &Router, token: &str, note: &str, probe: &Probe) {
             "spec-valid create {v} refused: {text}"
         );
     }
-    if must_be_refused_as_non_object {
-        assert_eq!(status.as_u16(), 400, "{text}");
-        assert!(text.contains("expected a JSON object"), "{text}");
+    // Likewise a request without a body whose path and query the spec calls
+    // valid. A cursor is opaque: only the ones the server issued are valid,
+    // which no schema can say.
+    let bodyless = matches!(
+        probe,
+        Probe::List(_) | Probe::Get(_) | Probe::Revisions(..) | Probe::Revert(..)
+    );
+    let names_cursor = match probe {
+        Probe::List(q) | Probe::Revisions(_, q) => q
+            .split('&')
+            .any(|pair| pair.split('=').next() == Some("cursor")),
+        _ => false,
+    };
+    if bodyless && !names_cursor && support::target_conforms(method, uri).is_ok() {
+        assert_ne!(
+            status.as_u16(),
+            400,
+            "spec-valid {method} {uri} refused: {text}"
+        );
     }
 }
 

@@ -368,7 +368,7 @@ impl Ctx<'_> {
         let status = res.status();
         let headers = res.headers().clone();
         let bytes = res.into_body().collect().await.unwrap().to_bytes();
-        support::check_response(&method, uri, status, &headers, &bytes);
+        support::check_response(true, &method, uri, status, &headers, &bytes);
         let value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
         assert!(
             !status.is_server_error(),

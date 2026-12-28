@@ -119,7 +119,7 @@
               "type": "string",
               "maxLength": 40,
               "minLength": 1,
-              "pattern": "^\\s*[\\p{L}\\p{N}_./-]+\\s*$"
+              "pattern": "^\\s*(?:[^\\P{Alphabetic}\\u{0130}\\u{0344}\\u{0958}-\\u{095F}\\u{09DC}-\\u{09DD}\\u{09DF}\\u{0A33}\\u{0A36}\\u{0A59}-\\u{0A5B}\\u{0A5E}\\u{0B5C}-\\u{0B5D}\\u{0F43}\\u{0F4D}\\u{0F52}\\u{0F57}\\u{0F5C}\\u{0F69}\\u{0F73}\\u{0F75}-\\u{0F76}\\u{0F78}\\u{0F81}\\u{0F93}\\u{0F9D}\\u{0FA2}\\u{0FA7}\\u{0FAC}\\u{0FB9}\\u{2ADC}\\u{FB1D}\\u{FB1F}\\u{FB2A}-\\u{FB36}\\u{FB38}-\\u{FB3C}\\u{FB3E}\\u{FB40}-\\u{FB41}\\u{FB43}-\\u{FB44}\\u{FB46}-\\u{FB4E}\\u{1D15E}-\\u{1D164}\\u{1D1BB}-\\u{1D1C0}]|[\\p{N}_./-])+\\s*$"
             }
           },
           {
@@ -130,7 +130,7 @@
               "type": "string",
               "maxLength": 100,
               "minLength": 1,
-              "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*[^\\s\\u0000-\\u001F\\u007F-\\u009F][^\\u0000-\\u001F\\u007F-\\u009F]*$"
+              "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F\\u{0344}\\u{0958}-\\u{095F}\\u{09DC}-\\u{09DD}\\u{09DF}\\u{0A33}\\u{0A36}\\u{0A59}-\\u{0A5B}\\u{0A5E}\\u{0B5C}-\\u{0B5D}\\u{0F43}\\u{0F4D}\\u{0F52}\\u{0F57}\\u{0F5C}\\u{0F69}\\u{0F73}\\u{0F75}-\\u{0F76}\\u{0F78}\\u{0F81}\\u{0F93}\\u{0F9D}\\u{0FA2}\\u{0FA7}\\u{0FAC}\\u{0FB9}\\u{2ADC}\\u{FB1D}\\u{FB1F}\\u{FB2A}-\\u{FB36}\\u{FB38}-\\u{FB3C}\\u{FB3E}\\u{FB40}-\\u{FB41}\\u{FB43}-\\u{FB44}\\u{FB46}-\\u{FB4E}\\u{1D15E}-\\u{1D164}\\u{1D1BB}-\\u{1D1C0}]*[^\\s\\u0000-\\u001F\\u007F-\\u009F\\u{0344}\\u{0958}-\\u{095F}\\u{09DC}-\\u{09DD}\\u{09DF}\\u{0A33}\\u{0A36}\\u{0A59}-\\u{0A5B}\\u{0A5E}\\u{0B5C}-\\u{0B5D}\\u{0F43}\\u{0F4D}\\u{0F52}\\u{0F57}\\u{0F5C}\\u{0F69}\\u{0F73}\\u{0F75}-\\u{0F76}\\u{0F78}\\u{0F81}\\u{0F93}\\u{0F9D}\\u{0FA2}\\u{0FA7}\\u{0FAC}\\u{0FB9}\\u{2ADC}\\u{FB1D}\\u{FB1F}\\u{FB2A}-\\u{FB36}\\u{FB38}-\\u{FB3C}\\u{FB3E}\\u{FB40}-\\u{FB41}\\u{FB43}-\\u{FB44}\\u{FB46}-\\u{FB4E}\\u{1D15E}-\\u{1D164}\\u{1D1BB}-\\u{1D1C0}][^\\u0000-\\u001F\\u007F-\\u009F\\u{0344}\\u{0958}-\\u{095F}\\u{09DC}-\\u{09DD}\\u{09DF}\\u{0A33}\\u{0A36}\\u{0A59}-\\u{0A5B}\\u{0A5E}\\u{0B5C}-\\u{0B5D}\\u{0F43}\\u{0F4D}\\u{0F52}\\u{0F57}\\u{0F5C}\\u{0F69}\\u{0F73}\\u{0F75}-\\u{0F76}\\u{0F78}\\u{0F81}\\u{0F93}\\u{0F9D}\\u{0FA2}\\u{0FA7}\\u{0FAC}\\u{0FB9}\\u{2ADC}\\u{FB1D}\\u{FB1F}\\u{FB2A}-\\u{FB36}\\u{FB38}-\\u{FB3C}\\u{FB3E}\\u{FB40}-\\u{FB41}\\u{FB43}-\\u{FB44}\\u{FB46}-\\u{FB4E}\\u{1D15E}-\\u{1D164}\\u{1D1BB}-\\u{1D1C0}]*$"
             }
           },
           {
@@ -141,7 +141,7 @@
               "type": "string",
               "maxLength": 100,
               "minLength": 1,
-              "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*[^\\s\\u0000-\\u001F\\u007F-\\u009F][^\\u0000-\\u001F\\u007F-\\u009F]*$"
+              "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F\\u{0344}\\u{0958}-\\u{095F}\\u{09DC}-\\u{09DD}\\u{09DF}\\u{0A33}\\u{0A36}\\u{0A59}-\\u{0A5B}\\u{0A5E}\\u{0B5C}-\\u{0B5D}\\u{0F43}\\u{0F4D}\\u{0F52}\\u{0F57}\\u{0F5C}\\u{0F69}\\u{0F73}\\u{0F75}-\\u{0F76}\\u{0F78}\\u{0F81}\\u{0F93}\\u{0F9D}\\u{0FA2}\\u{0FA7}\\u{0FAC}\\u{0FB9}\\u{2ADC}\\u{FB1D}\\u{FB1F}\\u{FB2A}-\\u{FB36}\\u{FB38}-\\u{FB3C}\\u{FB3E}\\u{FB40}-\\u{FB41}\\u{FB43}-\\u{FB44}\\u{FB46}-\\u{FB4E}\\u{1D15E}-\\u{1D164}\\u{1D1BB}-\\u{1D1C0}]*[^\\s\\u0000-\\u001F\\u007F-\\u009F\\u{0344}\\u{0958}-\\u{095F}\\u{09DC}-\\u{09DD}\\u{09DF}\\u{0A33}\\u{0A36}\\u{0A59}-\\u{0A5B}\\u{0A5E}\\u{0B5C}-\\u{0B5D}\\u{0F43}\\u{0F4D}\\u{0F52}\\u{0F57}\\u{0F5C}\\u{0F69}\\u{0F73}\\u{0F75}-\\u{0F76}\\u{0F78}\\u{0F81}\\u{0F93}\\u{0F9D}\\u{0FA2}\\u{0FA7}\\u{0FAC}\\u{0FB9}\\u{2ADC}\\u{FB1D}\\u{FB1F}\\u{FB2A}-\\u{FB36}\\u{FB38}-\\u{FB3C}\\u{FB3E}\\u{FB40}-\\u{FB41}\\u{FB43}-\\u{FB44}\\u{FB46}-\\u{FB4E}\\u{1D15E}-\\u{1D164}\\u{1D1BB}-\\u{1D1C0}][^\\u0000-\\u001F\\u007F-\\u009F\\u{0344}\\u{0958}-\\u{095F}\\u{09DC}-\\u{09DD}\\u{09DF}\\u{0A33}\\u{0A36}\\u{0A59}-\\u{0A5B}\\u{0A5E}\\u{0B5C}-\\u{0B5D}\\u{0F43}\\u{0F4D}\\u{0F52}\\u{0F57}\\u{0F5C}\\u{0F69}\\u{0F73}\\u{0F75}-\\u{0F76}\\u{0F78}\\u{0F81}\\u{0F93}\\u{0F9D}\\u{0FA2}\\u{0FA7}\\u{0FAC}\\u{0FB9}\\u{2ADC}\\u{FB1D}\\u{FB1F}\\u{FB2A}-\\u{FB36}\\u{FB38}-\\u{FB3C}\\u{FB3E}\\u{FB40}-\\u{FB41}\\u{FB43}-\\u{FB44}\\u{FB46}-\\u{FB4E}\\u{1D15E}-\\u{1D164}\\u{1D1BB}-\\u{1D1C0}]*$"
             }
           },
           {
@@ -1448,7 +1448,7 @@
               "type": "string",
               "maxLength": 40,
               "minLength": 1,
-              "pattern": "^\\s*[\\p{L}\\p{N}_./-]+\\s*$"
+              "pattern": "^\\s*(?:[^\\P{Alphabetic}\\u{0130}\\u{0344}\\u{0958}-\\u{095F}\\u{09DC}-\\u{09DD}\\u{09DF}\\u{0A33}\\u{0A36}\\u{0A59}-\\u{0A5B}\\u{0A5E}\\u{0B5C}-\\u{0B5D}\\u{0F43}\\u{0F4D}\\u{0F52}\\u{0F57}\\u{0F5C}\\u{0F69}\\u{0F73}\\u{0F75}-\\u{0F76}\\u{0F78}\\u{0F81}\\u{0F93}\\u{0F9D}\\u{0FA2}\\u{0FA7}\\u{0FAC}\\u{0FB9}\\u{2ADC}\\u{FB1D}\\u{FB1F}\\u{FB2A}-\\u{FB36}\\u{FB38}-\\u{FB3C}\\u{FB3E}\\u{FB40}-\\u{FB41}\\u{FB43}-\\u{FB44}\\u{FB46}-\\u{FB4E}\\u{1D15E}-\\u{1D164}\\u{1D1BB}-\\u{1D1C0}]|[\\p{N}_./-])+\\s*$"
             },
             "maxItems": 20
           },
@@ -1457,7 +1457,7 @@
             "description": "Owning team; omit for a private note. Caller must be a member.",
             "maxLength": 100,
             "minLength": 1,
-            "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*[^\\s\\u0000-\\u001F\\u007F-\\u009F][^\\u0000-\\u001F\\u007F-\\u009F]*$"
+            "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F\\u{0344}\\u{0958}-\\u{095F}\\u{09DC}-\\u{09DD}\\u{09DF}\\u{0A33}\\u{0A36}\\u{0A59}-\\u{0A5B}\\u{0A5E}\\u{0B5C}-\\u{0B5D}\\u{0F43}\\u{0F4D}\\u{0F52}\\u{0F57}\\u{0F5C}\\u{0F69}\\u{0F73}\\u{0F75}-\\u{0F76}\\u{0F78}\\u{0F81}\\u{0F93}\\u{0F9D}\\u{0FA2}\\u{0FA7}\\u{0FAC}\\u{0FB9}\\u{2ADC}\\u{FB1D}\\u{FB1F}\\u{FB2A}-\\u{FB36}\\u{FB38}-\\u{FB3C}\\u{FB3E}\\u{FB40}-\\u{FB41}\\u{FB43}-\\u{FB44}\\u{FB46}-\\u{FB4E}\\u{1D15E}-\\u{1D164}\\u{1D1BB}-\\u{1D1C0}]*[^\\s\\u0000-\\u001F\\u007F-\\u009F\\u{0344}\\u{0958}-\\u{095F}\\u{09DC}-\\u{09DD}\\u{09DF}\\u{0A33}\\u{0A36}\\u{0A59}-\\u{0A5B}\\u{0A5E}\\u{0B5C}-\\u{0B5D}\\u{0F43}\\u{0F4D}\\u{0F52}\\u{0F57}\\u{0F5C}\\u{0F69}\\u{0F73}\\u{0F75}-\\u{0F76}\\u{0F78}\\u{0F81}\\u{0F93}\\u{0F9D}\\u{0FA2}\\u{0FA7}\\u{0FAC}\\u{0FB9}\\u{2ADC}\\u{FB1D}\\u{FB1F}\\u{FB2A}-\\u{FB36}\\u{FB38}-\\u{FB3C}\\u{FB3E}\\u{FB40}-\\u{FB41}\\u{FB43}-\\u{FB44}\\u{FB46}-\\u{FB4E}\\u{1D15E}-\\u{1D164}\\u{1D1BB}-\\u{1D1C0}][^\\u0000-\\u001F\\u007F-\\u009F\\u{0344}\\u{0958}-\\u{095F}\\u{09DC}-\\u{09DD}\\u{09DF}\\u{0A33}\\u{0A36}\\u{0A59}-\\u{0A5B}\\u{0A5E}\\u{0B5C}-\\u{0B5D}\\u{0F43}\\u{0F4D}\\u{0F52}\\u{0F57}\\u{0F5C}\\u{0F69}\\u{0F73}\\u{0F75}-\\u{0F76}\\u{0F78}\\u{0F81}\\u{0F93}\\u{0F9D}\\u{0FA2}\\u{0FA7}\\u{0FAC}\\u{0FB9}\\u{2ADC}\\u{FB1D}\\u{FB1F}\\u{FB2A}-\\u{FB36}\\u{FB38}-\\u{FB3C}\\u{FB3E}\\u{FB40}-\\u{FB41}\\u{FB43}-\\u{FB44}\\u{FB46}-\\u{FB4E}\\u{1D15E}-\\u{1D164}\\u{1D1BB}-\\u{1D1C0}]*$"
           },
           "title": {
             "type": "string",
@@ -1563,7 +1563,7 @@
               "type": "string",
               "maxLength": 40,
               "minLength": 1,
-              "pattern": "^[\\p{L}\\p{N}_./-]+$"
+              "pattern": "^[\\p{Alphabetic}\\p{N}_./-]+$"
             },
             "maxItems": 20,
             "uniqueItems": true
@@ -1640,7 +1640,7 @@
               "type": "string",
               "maxLength": 40,
               "minLength": 1,
-              "pattern": "^[\\p{L}\\p{N}_./-]+$"
+              "pattern": "^[\\p{Alphabetic}\\p{N}_./-]+$"
             },
             "maxItems": 20,
             "uniqueItems": true
@@ -1725,7 +1725,7 @@
                     "type": "string",
                     "maxLength": 40,
                     "minLength": 1,
-                    "pattern": "^[\\p{L}\\p{N}_./-]+$"
+                    "pattern": "^[\\p{Alphabetic}\\p{N}_./-]+$"
                   },
                   "maxItems": 20,
                   "uniqueItems": true
@@ -1969,7 +1969,7 @@
                   "type": "string",
                   "maxLength": 40,
                   "minLength": 1,
-                  "pattern": "^[\\p{L}\\p{N}_./-]+$"
+                  "pattern": "^[\\p{Alphabetic}\\p{N}_./-]+$"
                 },
                 "maxItems": 20,
                 "uniqueItems": true
@@ -2032,7 +2032,7 @@
               "type": "string",
               "maxLength": 100,
               "minLength": 1,
-              "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*[^\\s\\u0000-\\u001F\\u007F-\\u009F][^\\u0000-\\u001F\\u007F-\\u009F]*$"
+              "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F\\u{0344}\\u{0958}-\\u{095F}\\u{09DC}-\\u{09DD}\\u{09DF}\\u{0A33}\\u{0A36}\\u{0A59}-\\u{0A5B}\\u{0A5E}\\u{0B5C}-\\u{0B5D}\\u{0F43}\\u{0F4D}\\u{0F52}\\u{0F57}\\u{0F5C}\\u{0F69}\\u{0F73}\\u{0F75}-\\u{0F76}\\u{0F78}\\u{0F81}\\u{0F93}\\u{0F9D}\\u{0FA2}\\u{0FA7}\\u{0FAC}\\u{0FB9}\\u{2ADC}\\u{FB1D}\\u{FB1F}\\u{FB2A}-\\u{FB36}\\u{FB38}-\\u{FB3C}\\u{FB3E}\\u{FB40}-\\u{FB41}\\u{FB43}-\\u{FB44}\\u{FB46}-\\u{FB4E}\\u{1D15E}-\\u{1D164}\\u{1D1BB}-\\u{1D1C0}]*[^\\s\\u0000-\\u001F\\u007F-\\u009F\\u{0344}\\u{0958}-\\u{095F}\\u{09DC}-\\u{09DD}\\u{09DF}\\u{0A33}\\u{0A36}\\u{0A59}-\\u{0A5B}\\u{0A5E}\\u{0B5C}-\\u{0B5D}\\u{0F43}\\u{0F4D}\\u{0F52}\\u{0F57}\\u{0F5C}\\u{0F69}\\u{0F73}\\u{0F75}-\\u{0F76}\\u{0F78}\\u{0F81}\\u{0F93}\\u{0F9D}\\u{0FA2}\\u{0FA7}\\u{0FAC}\\u{0FB9}\\u{2ADC}\\u{FB1D}\\u{FB1F}\\u{FB2A}-\\u{FB36}\\u{FB38}-\\u{FB3C}\\u{FB3E}\\u{FB40}-\\u{FB41}\\u{FB43}-\\u{FB44}\\u{FB46}-\\u{FB4E}\\u{1D15E}-\\u{1D164}\\u{1D1BB}-\\u{1D1C0}][^\\u0000-\\u001F\\u007F-\\u009F\\u{0344}\\u{0958}-\\u{095F}\\u{09DC}-\\u{09DD}\\u{09DF}\\u{0A33}\\u{0A36}\\u{0A59}-\\u{0A5B}\\u{0A5E}\\u{0B5C}-\\u{0B5D}\\u{0F43}\\u{0F4D}\\u{0F52}\\u{0F57}\\u{0F5C}\\u{0F69}\\u{0F73}\\u{0F75}-\\u{0F76}\\u{0F78}\\u{0F81}\\u{0F93}\\u{0F9D}\\u{0FA2}\\u{0FA7}\\u{0FAC}\\u{0FB9}\\u{2ADC}\\u{FB1D}\\u{FB1F}\\u{FB2A}-\\u{FB36}\\u{FB38}-\\u{FB3C}\\u{FB3E}\\u{FB40}-\\u{FB41}\\u{FB43}-\\u{FB44}\\u{FB46}-\\u{FB4E}\\u{1D15E}-\\u{1D164}\\u{1D1BB}-\\u{1D1C0}]*$"
             },
             "description": "Additional teams that may read the note.",
             "maxItems": 50
@@ -2055,7 +2055,7 @@
               "type": "string",
               "maxLength": 40,
               "minLength": 1,
-              "pattern": "^\\s*[\\p{L}\\p{N}_./-]+\\s*$"
+              "pattern": "^\\s*(?:[^\\P{Alphabetic}\\u{0130}\\u{0344}\\u{0958}-\\u{095F}\\u{09DC}-\\u{09DD}\\u{09DF}\\u{0A33}\\u{0A36}\\u{0A59}-\\u{0A5B}\\u{0A5E}\\u{0B5C}-\\u{0B5D}\\u{0F43}\\u{0F4D}\\u{0F52}\\u{0F57}\\u{0F5C}\\u{0F69}\\u{0F73}\\u{0F75}-\\u{0F76}\\u{0F78}\\u{0F81}\\u{0F93}\\u{0F9D}\\u{0FA2}\\u{0FA7}\\u{0FAC}\\u{0FB9}\\u{2ADC}\\u{FB1D}\\u{FB1F}\\u{FB2A}-\\u{FB36}\\u{FB38}-\\u{FB3C}\\u{FB3E}\\u{FB40}-\\u{FB41}\\u{FB43}-\\u{FB44}\\u{FB46}-\\u{FB4E}\\u{1D15E}-\\u{1D164}\\u{1D1BB}-\\u{1D1C0}]|[\\p{N}_./-])+\\s*$"
             },
             "maxItems": 20
           },
@@ -2067,7 +2067,7 @@
             "description": "Absent = unchanged, `null` = make private, `\"team\"` = move to team (owner only).",
             "maxLength": 100,
             "minLength": 1,
-            "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*[^\\s\\u0000-\\u001F\\u007F-\\u009F][^\\u0000-\\u001F\\u007F-\\u009F]*$"
+            "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F\\u{0344}\\u{0958}-\\u{095F}\\u{09DC}-\\u{09DD}\\u{09DF}\\u{0A33}\\u{0A36}\\u{0A59}-\\u{0A5B}\\u{0A5E}\\u{0B5C}-\\u{0B5D}\\u{0F43}\\u{0F4D}\\u{0F52}\\u{0F57}\\u{0F5C}\\u{0F69}\\u{0F73}\\u{0F75}-\\u{0F76}\\u{0F78}\\u{0F81}\\u{0F93}\\u{0F9D}\\u{0FA2}\\u{0FA7}\\u{0FAC}\\u{0FB9}\\u{2ADC}\\u{FB1D}\\u{FB1F}\\u{FB2A}-\\u{FB36}\\u{FB38}-\\u{FB3C}\\u{FB3E}\\u{FB40}-\\u{FB41}\\u{FB43}-\\u{FB44}\\u{FB46}-\\u{FB4E}\\u{1D15E}-\\u{1D164}\\u{1D1BB}-\\u{1D1C0}]*[^\\s\\u0000-\\u001F\\u007F-\\u009F\\u{0344}\\u{0958}-\\u{095F}\\u{09DC}-\\u{09DD}\\u{09DF}\\u{0A33}\\u{0A36}\\u{0A59}-\\u{0A5B}\\u{0A5E}\\u{0B5C}-\\u{0B5D}\\u{0F43}\\u{0F4D}\\u{0F52}\\u{0F57}\\u{0F5C}\\u{0F69}\\u{0F73}\\u{0F75}-\\u{0F76}\\u{0F78}\\u{0F81}\\u{0F93}\\u{0F9D}\\u{0FA2}\\u{0FA7}\\u{0FAC}\\u{0FB9}\\u{2ADC}\\u{FB1D}\\u{FB1F}\\u{FB2A}-\\u{FB36}\\u{FB38}-\\u{FB3C}\\u{FB3E}\\u{FB40}-\\u{FB41}\\u{FB43}-\\u{FB44}\\u{FB46}-\\u{FB4E}\\u{1D15E}-\\u{1D164}\\u{1D1BB}-\\u{1D1C0}][^\\u0000-\\u001F\\u007F-\\u009F\\u{0344}\\u{0958}-\\u{095F}\\u{09DC}-\\u{09DD}\\u{09DF}\\u{0A33}\\u{0A36}\\u{0A59}-\\u{0A5B}\\u{0A5E}\\u{0B5C}-\\u{0B5D}\\u{0F43}\\u{0F4D}\\u{0F52}\\u{0F57}\\u{0F5C}\\u{0F69}\\u{0F73}\\u{0F75}-\\u{0F76}\\u{0F78}\\u{0F81}\\u{0F93}\\u{0F9D}\\u{0FA2}\\u{0FA7}\\u{0FAC}\\u{0FB9}\\u{2ADC}\\u{FB1D}\\u{FB1F}\\u{FB2A}-\\u{FB36}\\u{FB38}-\\u{FB3C}\\u{FB3E}\\u{FB40}-\\u{FB41}\\u{FB43}-\\u{FB44}\\u{FB46}-\\u{FB4E}\\u{1D15E}-\\u{1D164}\\u{1D1BB}-\\u{1D1C0}]*$"
           },
           "title": {
             "type": "string",

@@ -18,7 +18,7 @@ use crate::{
         handlers::IF_MATCH_PATTERN,
         model::{
             EXCERPT_CHARS, MAX_BODY_CHARS, MAX_SHARED_TEAMS, MAX_TAG_CHARS, MAX_TAGS,
-            MAX_TITLE_CHARS,
+            MAX_TITLE_CHARS, TAG_PATTERN,
         },
         pagination::{DEFAULT_LIMIT, MAX_LIMIT},
         policy::Access,
@@ -102,7 +102,7 @@ fn parameters(op: &mut Operation) {
             (ParameterIn::Query, "team" | "owner") => Some(string_param(|o| identifier(o, true))),
             (ParameterIn::Query, "tag") => Some(string_param(|o| {
                 length(o, 1, MAX_TAG_CHARS);
-                o.pattern = Some(TAG_REQUEST.to_owned());
+                o.pattern = Some(tag_request());
             })),
             // Versions start at 1.
             (ParameterIn::Path, "version") => Some(
@@ -186,16 +186,93 @@ fn problem(description: &str) -> RefOr<openapi::Response> {
 /// so it can promise the normalized form.
 const REQUEST_SCHEMAS: [&str; 3] = ["CreateNote", "UpdateNote", "SharingUpdate"];
 
-/// No C0 or C1 control characters, and something besides whitespace
-/// (requests are trimmed, so surrounding whitespace is allowed).
-const NO_CONTROLS: &str = r"^[^\u0000-\u001F\u007F-\u009F]*[^\s\u0000-\u001F\u007F-\u009F][^\u0000-\u001F\u007F-\u009F]*$";
+/// C0 and C1 control characters, as a character-class body.
+const CONTROLS: &str = r"\u0000-\u001F\u007F-\u009F";
+
+/// The characters whose NFC form is more than one character: letters with a
+/// nukta and Hebrew presentation forms, mostly (Unicode's composition
+/// exclusions). Request identifiers and tags are normalized before their
+/// length and characters are checked, so one of these can turn a valid
+/// request invalid. The spec leaves them out of what requests may contain.
+/// `tests::expanding_characters_are_exactly_these` checks this list against
+/// the normalization tables.
+const NFC_EXPANDS: [(char, char); 36] = [
+    ('\u{0344}', '\u{0344}'),
+    ('\u{0958}', '\u{095F}'),
+    ('\u{09DC}', '\u{09DD}'),
+    ('\u{09DF}', '\u{09DF}'),
+    ('\u{0A33}', '\u{0A33}'),
+    ('\u{0A36}', '\u{0A36}'),
+    ('\u{0A59}', '\u{0A5B}'),
+    ('\u{0A5E}', '\u{0A5E}'),
+    ('\u{0B5C}', '\u{0B5D}'),
+    ('\u{0F43}', '\u{0F43}'),
+    ('\u{0F4D}', '\u{0F4D}'),
+    ('\u{0F52}', '\u{0F52}'),
+    ('\u{0F57}', '\u{0F57}'),
+    ('\u{0F5C}', '\u{0F5C}'),
+    ('\u{0F69}', '\u{0F69}'),
+    ('\u{0F73}', '\u{0F73}'),
+    ('\u{0F75}', '\u{0F76}'),
+    ('\u{0F78}', '\u{0F78}'),
+    ('\u{0F81}', '\u{0F81}'),
+    ('\u{0F93}', '\u{0F93}'),
+    ('\u{0F9D}', '\u{0F9D}'),
+    ('\u{0FA2}', '\u{0FA2}'),
+    ('\u{0FA7}', '\u{0FA7}'),
+    ('\u{0FAC}', '\u{0FAC}'),
+    ('\u{0FB9}', '\u{0FB9}'),
+    ('\u{2ADC}', '\u{2ADC}'),
+    ('\u{FB1D}', '\u{FB1D}'),
+    ('\u{FB1F}', '\u{FB1F}'),
+    ('\u{FB2A}', '\u{FB36}'),
+    ('\u{FB38}', '\u{FB3C}'),
+    ('\u{FB3E}', '\u{FB3E}'),
+    ('\u{FB40}', '\u{FB41}'),
+    ('\u{FB43}', '\u{FB44}'),
+    ('\u{FB46}', '\u{FB4E}'),
+    ('\u{1D15E}', '\u{1D164}'),
+    ('\u{1D1BB}', '\u{1D1C0}'),
+];
+
+/// `NFC_EXPANDS` as a character-class body.
+fn nfc_expands() -> String {
+    NFC_EXPANDS
+        .iter()
+        .map(|&(a, b)| {
+            if a == b {
+                format!("\\u{{{:04X}}}", u32::from(a))
+            } else {
+                format!("\\u{{{:04X}}}-\\u{{{:04X}}}", u32::from(a), u32::from(b))
+            }
+        })
+        .collect()
+}
+
+/// A request identifier: no control characters, no characters NFC expands,
+/// and something besides whitespace (requests are trimmed, so surrounding
+/// whitespace is allowed).
+fn identifier_request() -> String {
+    let not = format!("{CONTROLS}{}", nfc_expands());
+    format!(r"^[^{not}]*[^\s{not}][^{not}]*$")
+}
+
+/// A request tag, trimmed: [`TAG_PATTERN`]'s letters, digits and `-_./`,
+/// minus the characters that
+/// lowercasing and NFC turn into more than one (U+0130, `İ`, lowercases to
+/// `i` and a combining dot).
+fn tag_request() -> String {
+    format!(
+        r"^\s*(?:[^\P{{Alphabetic}}\u{{0130}}{}]|[\p{{N}}_./-])+\s*$",
+        nfc_expands()
+    )
+}
 /// Postgres text cannot hold NUL, so the code refuses it (`model::reject_nul`).
 const NO_NUL: &str = r"^[^\u0000]*$";
 /// No NUL, and not only whitespace: titles are trimmed, then must be non-empty.
 const TITLE: &str = r"^[^\u0000]*[^\s\u0000][^\u0000]*$";
-/// See `model::normalize_tag`: letters, digits and `-_./`, trimmed in requests.
-const TAG_REQUEST: &str = r"^\s*[\p{L}\p{N}_./-]+\s*$";
-const TAG_RESPONSE: &str = r"^[\p{L}\p{N}_./-]+$";
+/// The pattern `model::normalize_tag` checks with.
+const TAG_RESPONSE: &str = TAG_PATTERN;
 /// No control characters, and no leading or trailing whitespace.
 const CANONICAL_IDENTIFIER: &str = r"^[^\s\u0000-\u001F\u007F-\u009F](?:[^\u0000-\u001F\u007F-\u009F]*[^\s\u0000-\u001F\u007F-\u009F])?$";
 
@@ -251,7 +328,11 @@ fn constrain(name: &str, property: &mut RefOr<Schema>, request: bool) {
             a.unique_items = !request;
             each(a, |o| {
                 length(o, 1, MAX_TAG_CHARS);
-                o.pattern = Some(if request { TAG_REQUEST } else { TAG_RESPONSE }.to_owned());
+                o.pattern = Some(if request {
+                    tag_request()
+                } else {
+                    TAG_RESPONSE.to_owned()
+                });
             });
         }
         ("teams" | "permissions", Schema::Array(a)) => {
@@ -296,14 +377,11 @@ fn length(o: &mut Object, min: usize, max: usize) {
 fn identifier(o: &mut Object, request: bool) {
     length(o, 1, MAX_IDENTIFIER_CHARS);
     // Requests are trimmed before checking; responses are already canonical.
-    o.pattern = Some(
-        if request {
-            NO_CONTROLS
-        } else {
-            CANONICAL_IDENTIFIER
-        }
-        .to_owned(),
-    );
+    o.pattern = Some(if request {
+        identifier_request()
+    } else {
+        CANONICAL_IDENTIFIER.to_owned()
+    });
 }
 
 fn one_of<'a>(o: &mut Object, values: impl IntoIterator<Item = &'a str>) {
@@ -320,4 +398,69 @@ fn each(array: &mut Array, f: impl Fn(&mut Object)) {
 
 fn is_integer(o: &Object) -> bool {
     matches!(o.schema_type, SchemaType::Type(Type::Integer))
+}
+
+#[cfg(test)]
+mod tests {
+    use regex::Regex;
+    use unicode_normalization::UnicodeNormalization;
+
+    use super::*;
+    use crate::{auth::check_identifier, notes::model::normalize_tag};
+
+    fn every_char() -> impl Iterator<Item = char> {
+        (0..=u32::from(char::MAX)).filter_map(char::from_u32)
+    }
+
+    fn nfc_len(s: &str) -> usize {
+        s.nfc().count()
+    }
+
+    #[test]
+    fn expanding_characters_are_exactly_these() {
+        for c in every_char() {
+            let listed = NFC_EXPANDS.iter().any(|&(a, b)| (a..=b).contains(&c));
+            assert_eq!(
+                listed,
+                nfc_len(&c.to_string()) > 1,
+                "U+{:04X}",
+                u32::from(c)
+            );
+        }
+    }
+
+    // What the patterns promise one character at a time, checked against the
+    // code for every character. Normalization can only shorten a string of
+    // non-expanding characters, so the per-character promise carries over.
+
+    #[test]
+    fn a_character_the_identifier_pattern_allows_is_accepted() {
+        let pattern = Regex::new(&identifier_request()).unwrap();
+        for c in every_char() {
+            let s = c.to_string();
+            if pattern.is_match(&s) {
+                let canonical = crate::auth::canonical_identifier(&s);
+                assert_eq!(canonical.chars().count(), 1, "U+{:04X}", u32::from(c));
+                check_identifier("team", &canonical).unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn a_character_the_tag_patterns_allow_is_accepted_and_stored_as_allowed() {
+        let request = Regex::new(&tag_request()).unwrap();
+        let response = Regex::new(TAG_RESPONSE).unwrap();
+        for c in every_char() {
+            let s = c.to_string();
+            if request.is_match(&s) {
+                let tag = normalize_tag(&s).unwrap();
+                assert_eq!(tag.chars().count(), 1, "U+{:04X}", u32::from(c));
+                assert!(response.is_match(&tag), "U+{:04X} -> {tag:?}", u32::from(c));
+            }
+            // And the response pattern covers everything the code accepts.
+            if let Ok(tag) = normalize_tag(&s) {
+                assert!(response.is_match(&tag), "U+{:04X} -> {tag:?}", u32::from(c));
+            }
+        }
+    }
 }

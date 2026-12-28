@@ -1,6 +1,9 @@
 //! Note representations: the database row, request bodies, and responses,
 //! plus input validation/normalization.
 
+use std::sync::LazyLock;
+
+use regex::Regex;
 use serde::{Deserialize, Deserializer, Serialize};
 use time::OffsetDateTime;
 use unicode_normalization::UnicodeNormalization;
@@ -18,6 +21,13 @@ pub const MAX_BODY_CHARS: usize = 100_000;
 pub const MAX_TAGS: usize = 20;
 pub const MAX_TAG_CHARS: usize = 40;
 pub const MAX_SHARED_TEAMS: usize = 50;
+/// What a stored tag consists of: letters, digits and `-_./`. The spec
+/// publishes this exact pattern, and the code checks tags with it, so the
+/// two cannot disagree about what a letter is (Rust's std and the regex
+/// crate can be on different Unicode versions).
+pub const TAG_PATTERN: &str = r"^[\p{Alphabetic}\p{N}_./-]+$";
+static TAG: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(TAG_PATTERN).expect("TAG_PATTERN is a valid regex"));
 pub const EXCERPT_CHARS: i32 = 280;
 
 #[derive(Debug, Clone, sqlx::FromRow)]
@@ -341,10 +351,7 @@ pub fn validate_body(body: String) -> Result<String, AppError> {
 pub fn normalize_tag(raw: &str) -> Result<String, AppError> {
     // NFC last: lowercasing can, rarely, leave a string un-normalized.
     let tag: String = raw.trim().to_lowercase().nfc().collect();
-    let valid_chars = tag
-        .chars()
-        .all(|c| c.is_alphanumeric() || matches!(c, '-' | '_' | '.' | '/'));
-    if tag.is_empty() || tag.chars().count() > MAX_TAG_CHARS || !valid_chars {
+    if tag.chars().count() > MAX_TAG_CHARS || !TAG.is_match(&tag) {
         return Err(AppError::BadRequest(format!(
             "invalid tag {tag:?}: tags are 1-{MAX_TAG_CHARS} letters, digits, '-', '_', '.' or '/'"
         )));
