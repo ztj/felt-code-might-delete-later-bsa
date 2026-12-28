@@ -32,7 +32,8 @@ pub struct NewNote {
 pub async fn insert(pool: &PgPool, note: NewNote) -> sqlx::Result<NoteRow> {
     sqlx::query_as(concat!(
         "INSERT INTO notes (id, owner, team, title, body, tags) \
-         VALUES ($1, $2, $3, $4, $5, $6) RETURNING ", columns!()
+         VALUES ($1, $2, $3, $4, $5, $6) RETURNING ",
+        columns!()
     ))
     .bind(Uuid::now_v7())
     .bind(note.owner)
@@ -70,7 +71,8 @@ pub async fn update_content(
         "UPDATE notes SET title = $3, body = $4, tags = $5, team = $6, \
                 version = version + 1, updated_at = now() \
          WHERE id = $1 AND version = $2 AND deleted_at IS NULL \
-         RETURNING ", columns!()
+         RETURNING ",
+        columns!()
     ))
     .bind(id)
     .bind(expected_version)
@@ -93,7 +95,8 @@ pub async fn update_sharing(
         "UPDATE notes SET org_visible = $3, shared_teams = $4, \
                 version = version + 1, updated_at = now() \
          WHERE id = $1 AND version = $2 AND deleted_at IS NULL \
-         RETURNING ", columns!()
+         RETURNING ",
+        columns!()
     ))
     .bind(id)
     .bind(expected_version)
@@ -119,7 +122,8 @@ pub async fn restore(pool: &PgPool, id: Uuid) -> sqlx::Result<Option<NoteRow>> {
     sqlx::query_as(concat!(
         "UPDATE notes SET deleted_at = NULL, version = version + 1, updated_at = now() \
          WHERE id = $1 AND deleted_at IS NOT NULL \
-         RETURNING ", columns!()
+         RETURNING ",
+        columns!()
     ))
     .bind(id)
     .fetch_optional(pool)
@@ -137,9 +141,8 @@ pub async fn list(
     after: Option<Cursor>,
     limit: u32,
 ) -> sqlx::Result<Vec<NoteRow>> {
-    let mut qb: QueryBuilder<Postgres> = QueryBuilder::new(
-        "SELECT id, owner, team, title, left(body, ",
-    );
+    let mut qb: QueryBuilder<Postgres> =
+        QueryBuilder::new("SELECT id, owner, team, title, left(body, ");
     qb.push_bind(EXCERPT_CHARS as i32).push(
         ") AS body, tags, org_visible, shared_teams, version, created_at, updated_at, deleted_at \
          FROM notes WHERE deleted_at IS NULL",

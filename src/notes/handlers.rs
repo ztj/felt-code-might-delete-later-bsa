@@ -96,7 +96,11 @@ pub async fn get(
     if let Some(value) = headers.get(header::IF_NONE_MATCH)
         && if_none_match_hits(value, row.version)
     {
-        return Ok((StatusCode::NOT_MODIFIED, [(header::ETAG, etag(row.version))]).into_response());
+        return Ok((
+            StatusCode::NOT_MODIFIED,
+            [(header::ETAG, etag(row.version))],
+        )
+            .into_response());
     }
     Ok(note_response(row, &p))
 }

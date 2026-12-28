@@ -91,7 +91,10 @@ mod tests {
     #[test]
     fn owner_always_has_owner_access() {
         let p = principal("alice", &[]);
-        assert_eq!(access(&p, acl("alice", Some("ops"), false, &[])), Access::Owner);
+        assert_eq!(
+            access(&p, acl("alice", Some("ops"), false, &[])),
+            Access::Owner
+        );
     }
 
     #[test]
@@ -103,24 +106,39 @@ mod tests {
     #[test]
     fn owning_team_members_can_write() {
         let p = principal("bob", &["platform", "ops"]);
-        assert_eq!(access(&p, acl("alice", Some("ops"), false, &[])), Access::Write);
+        assert_eq!(
+            access(&p, acl("alice", Some("ops"), false, &[])),
+            Access::Write
+        );
     }
 
     #[test]
     fn shared_and_org_visible_notes_are_read_only() {
         let shared = vec!["research".to_string()];
         let dave = principal("dave", &["research"]);
-        assert_eq!(access(&dave, acl("alice", Some("platform"), false, &shared)), Access::Read);
+        assert_eq!(
+            access(&dave, acl("alice", Some("platform"), false, &shared)),
+            Access::Read
+        );
         let erin = principal("erin", &["sales"]);
-        assert_eq!(access(&erin, acl("alice", Some("platform"), true, &[])), Access::Read);
-        assert_eq!(access(&erin, acl("alice", Some("platform"), false, &shared)), Access::None);
+        assert_eq!(
+            access(&erin, acl("alice", Some("platform"), true, &[])),
+            Access::Read
+        );
+        assert_eq!(
+            access(&erin, acl("alice", Some("platform"), false, &shared)),
+            Access::None
+        );
     }
 
     #[test]
     fn team_write_beats_share_read() {
         let shared = vec!["platform".to_string()];
         let p = principal("bob", &["platform"]);
-        assert_eq!(access(&p, acl("alice", Some("platform"), true, &shared)), Access::Write);
+        assert_eq!(
+            access(&p, acl("alice", Some("platform"), true, &shared)),
+            Access::Write
+        );
     }
 
     #[test]

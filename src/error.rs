@@ -78,10 +78,7 @@ impl IntoResponse for AppError {
         );
         match &self {
             Self::Unauthorized(_) => {
-                headers.insert(
-                    header::WWW_AUTHENTICATE,
-                    HeaderValue::from_static("Bearer"),
-                );
+                headers.insert(header::WWW_AUTHENTICATE, HeaderValue::from_static("Bearer"));
             }
             Self::PreconditionFailed { current } => {
                 if let Ok(value) = HeaderValue::from_str(&etag(*current)) {

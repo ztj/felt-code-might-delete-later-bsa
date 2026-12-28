@@ -24,7 +24,11 @@ fn main() -> Result<()> {
         match arg.as_str() {
             "--team" => teams.push(value("--team")?),
             "--perm" => perms.push(value("--perm")?),
-            "--ttl" => ttl = value("--ttl")?.parse().context("--ttl must be an integer")?,
+            "--ttl" => {
+                ttl = value("--ttl")?
+                    .parse()
+                    .context("--ttl must be an integer")?
+            }
             "--key" => key_path = value("--key")?,
             "--iss" => iss = value("--iss")?,
             "--aud" => aud = value("--aud")?,

@@ -289,7 +289,10 @@ pub fn normalize_teams(raw: Vec<String>) -> Result<Vec<String>, AppError> {
 }
 
 /// The caller may only place a note in a team they belong to.
-pub fn validate_owning_team(p: &Principal, team: Option<String>) -> Result<Option<String>, AppError> {
+pub fn validate_owning_team(
+    p: &Principal,
+    team: Option<String>,
+) -> Result<Option<String>, AppError> {
     match team.map(|t| t.trim().to_owned()) {
         None => Ok(None),
         Some(t) if p.is_member(&t) => Ok(Some(t)),
@@ -305,7 +308,8 @@ mod tests {
 
     #[test]
     fn tags_are_normalized() {
-        let tags = normalize_tags(vec![" Rust ".into(), "rust".into(), "api-design".into()]).unwrap();
+        let tags =
+            normalize_tags(vec![" Rust ".into(), "rust".into(), "api-design".into()]).unwrap();
         assert_eq!(tags, vec!["api-design", "rust"]);
     }
 
