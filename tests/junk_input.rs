@@ -27,6 +27,8 @@ use serde_json::{Map, Value};
 use sqlx::PgPool;
 use tower::ServiceExt;
 
+mod support;
+
 const DEV_PRIVATE_KEY: &[u8] = include_bytes!("../dev/keys/jwt-dev-private.pem");
 const DEV_PUBLIC_KEY: &[u8] = include_bytes!("../dev/keys/jwt-dev-public.pem");
 const DEFAULT_CASES: u32 = 256;
@@ -223,6 +225,7 @@ async fn check(router: &Router, token: &str, note: &str, probe: &Probe) {
 
     let (mut parts, body) = req.into_parts();
     parts.uri = parts.uri.to_string().replace(NOTE, note).parse().unwrap();
+    let (method, uri) = (parts.method.clone(), parts.uri.to_string());
     let res = router
         .clone()
         .oneshot(Request::from_parts(parts, body))
@@ -233,8 +236,10 @@ async fn check(router: &Router, token: &str, note: &str, probe: &Probe) {
         .headers()
         .get(header::CONTENT_TYPE)
         .map(|v| v.to_str().unwrap_or_default().to_owned());
+    let headers = res.headers().clone();
     let bytes = res.into_body().collect().await.unwrap().to_bytes();
     let text = String::from_utf8_lossy(&bytes);
+    support::check_response(&method, &uri, status, &headers, &bytes);
 
     assert!(!status.is_server_error(), "{status}: {text}");
     if status.is_client_error() {
@@ -245,6 +250,15 @@ async fn check(router: &Router, token: &str, note: &str, probe: &Probe) {
         );
         let problem: Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(problem["status"], status.as_u16(), "{text}");
+    }
+    // Conversely, a create the spec calls valid must not be refused as bad input.
+    if let Probe::Create(Payload::Json(v), Some("application/json")) = probe
+        && support::request_conforms("CreateNote", v).is_ok()
+    {
+        assert!(
+            status != 400 && status != 415,
+            "spec-valid create {v} refused: {text}"
+        );
     }
     if must_be_refused_as_non_object {
         assert_eq!(status.as_u16(), 400, "{text}");

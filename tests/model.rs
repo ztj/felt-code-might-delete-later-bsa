@@ -38,6 +38,8 @@ use serde_json::{Map, Value, json};
 use sqlx::PgPool;
 use tower::ServiceExt;
 
+mod support;
+
 const DEV_PRIVATE_KEY: &[u8] = include_bytes!("../dev/keys/jwt-dev-private.pem");
 const DEV_PUBLIC_KEY: &[u8] = include_bytes!("../dev/keys/jwt-dev-public.pem");
 
@@ -348,7 +350,7 @@ impl Ctx<'_> {
         if_match: Option<String>,
         json_body: Option<Value>,
     ) -> (StatusCode, HeaderMap, Value) {
-        let mut req = Request::builder().method(method).uri(uri).header(
+        let mut req = Request::builder().method(method.clone()).uri(uri).header(
             header::AUTHORIZATION,
             format!("Bearer {}", self.tokens[user]),
         );
@@ -366,6 +368,7 @@ impl Ctx<'_> {
         let status = res.status();
         let headers = res.headers().clone();
         let bytes = res.into_body().collect().await.unwrap().to_bytes();
+        support::check_response(&method, uri, status, &headers, &bytes);
         let value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
         assert!(
             !status.is_server_error(),
@@ -440,6 +443,8 @@ async fn apply_create(ctx: &Ctx<'_>, notes: &mut Vec<ModelNote>, op: &Create, co
     if let Some(name) = team_name {
         request["team"] = json!(name);
     }
+    // The model only sends valid creates: the spec must accept every one.
+    support::request_conforms("CreateNote", &request).unwrap();
     let (status, resp) = ctx
         .send(Method::POST, "/v1/notes", *user, None, Some(request))
         .await;
@@ -529,6 +534,13 @@ async fn apply_edit(ctx: &Ctx<'_>, notes: &mut [ModelNote], op: &Edit, context: 
             request.insert("team".into(), json!(TEAMS[*t]));
         }
     }
+    // The spec accepts an edit exactly when the code does not call it bad.
+    let request = Value::Object(request);
+    assert_eq!(
+        support::request_conforms("UpdateNote", &request).is_ok(),
+        !is_empty,
+        "{context}: {request}"
+    );
     let uri = format!("/v1/notes/{}", current.id);
     let (status, resp) = ctx
         .send(
@@ -536,7 +548,7 @@ async fn apply_edit(ctx: &Ctx<'_>, notes: &mut [ModelNote], op: &Edit, context: 
             &uri,
             *user,
             current.etag_header(*etag),
-            Some(Value::Object(request)),
+            Some(request),
         )
         .await;
     assert_eq!(status, expected, "{context}: {resp}");
@@ -599,6 +611,7 @@ async fn apply_share(ctx: &Ctx<'_>, notes: &mut [ModelNote], op: &Share, context
 
     let uri = format!("/v1/notes/{}/sharing", current.id);
     let request = json!({ "org_wide": org_wide, "teams": raw(teams, &TEAMS) });
+    support::request_conforms("SharingUpdate", &request).unwrap();
     let (status, resp) = ctx
         .send(
             Method::PUT,

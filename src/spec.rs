@@ -33,6 +33,12 @@ impl Modify for Facts {
         if let Some(components) = openapi.components.as_mut() {
             for (name, schema) in &mut components.schemas {
                 walk(schema, REQUEST_SCHEMAS.contains(&name.as_str()));
+                // A PATCH that names no field is a 400 ("no changes").
+                if name == "UpdateNote"
+                    && let RefOr::T(Schema::Object(object)) = schema
+                {
+                    object.min_properties = Some(1);
+                }
             }
         }
         for item in openapi.paths.paths.values_mut() {

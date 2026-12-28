@@ -1064,6 +1064,7 @@ dependencies = [
  "http-body-util",
  "jsonwebtoken",
  "proptest",
+ "regex",
  "serde",
  "serde_json",
  "sqlx",

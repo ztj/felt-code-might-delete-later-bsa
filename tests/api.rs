@@ -22,6 +22,8 @@ use serde_json::{Value, json};
 use sqlx::PgPool;
 use tower::ServiceExt;
 
+mod support;
+
 const DEV_PRIVATE_KEY: &[u8] = include_bytes!("../dev/keys/jwt-dev-private.pem");
 const DEV_PUBLIC_KEY: &[u8] = include_bytes!("../dev/keys/jwt-dev-public.pem");
 /// A key the service does not trust.
@@ -71,7 +73,7 @@ impl TestApp {
         extra_headers: &[(header::HeaderName, &str)],
         json_body: Option<Value>,
     ) -> Resp {
-        let mut req = Request::builder().method(method).uri(uri);
+        let mut req = Request::builder().method(method.clone()).uri(uri);
         if let Some(t) = token {
             req = req.header(header::AUTHORIZATION, format!("Bearer {t}"));
         }
@@ -90,6 +92,7 @@ impl TestApp {
         let status = res.status();
         let headers = res.headers().clone();
         let bytes = res.into_body().collect().await.unwrap().to_bytes();
+        support::check_response(&method, uri, status, &headers, &bytes);
         let body = if bytes.is_empty() {
             Value::Null
         } else {
@@ -121,6 +124,7 @@ impl TestApp {
         let status = res.status();
         let headers = res.headers().clone();
         let bytes = res.into_body().collect().await.unwrap().to_bytes();
+        support::check_response(&Method::POST, uri, status, &headers, &bytes);
         Resp {
             status,
             headers,
@@ -507,6 +511,11 @@ async fn create_validates_input(pool: PgPool) {
         json!({"title": "ok", "body": null}),
     ];
     for body in cases {
+        // The spec must not promise what the code refuses.
+        assert!(
+            support::request_conforms("CreateNote", &body).is_err(),
+            "spec accepts {body}"
+        );
         let rejected = app
             .call(
                 Method::POST,

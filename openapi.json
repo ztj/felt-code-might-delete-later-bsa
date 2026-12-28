@@ -2062,7 +2062,8 @@
             "pattern": "\\S"
           }
         },
-        "additionalProperties": false
+        "additionalProperties": false,
+        "minProperties": 1
       }
     },
     "securitySchemes": {
