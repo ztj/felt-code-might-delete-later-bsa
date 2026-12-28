@@ -1,0 +1,225 @@
+# notes-service
+
+A REST backend for a note-taking service shared among several small teams. It's written in Rust with axum, sqlx and PostgreSQL.
+
+People capture notes privately or inside a team. Teammates edit team notes together without silently overwriting each other's changes. Selected notes can be published read-only to other teams, or to everyone.
+
+```bash
+just up      # build + start Postgres and the API on http://localhost:8080
+just demo    # walk through the main flows with curl (needs jq)
+just ci      # fmt + clippy + full test suite, all inside Docker
+```
+
+The only prerequisites are **Docker** and **[just](https://github.com/casey/just)**. A Rust toolchain is optional and only needed for `just run`, `just test-local` and `just token`.
+
+---
+
+## Contents
+
+- [Running it](#running-it)
+- [Authentication and the scope boundary](#authentication-and-the-scope-boundary)
+- [Access model](#access-model)
+- [API](#api)
+- [Design choices I spent the most time on](#design-choices-i-spent-the-most-time-on)
+- [Other tradeoffs, briefly](#other-tradeoffs-briefly)
+- [What I'd change with more time](#what-id-change-with-more-time)
+- [Testing](#testing)
+- [Project layout](#project-layout)
+- [How AI was used](#how-ai-was-used)
+- [Commit history](#commit-history)
+
+## Running it
+
+| Recipe | What it does |
+|---|---|
+| `just up` / `just down` / `just nuke` | Start, stop, or stop and delete data for the compose stack (Postgres 17 + API) |
+| `just demo` | Scripted tour: create, team edit, stale-ETag 412, sharing, read-only access, search |
+| `just test [args]` | `cargo test` in a Rust container on the compose network, against the compose Postgres |
+| `just ci` | `cargo fmt --check`, `clippy -D warnings`, then `cargo test`, all in Docker. This is the CI entry point. |
+| `just db` / `just run` / `just test-local` | Host-side development against the compose Postgres |
+| `just token alice --team platform --perm notes:share` | Mint a dev token |
+| `just tokens` / `just keys` | Regenerate the example tokens / the dev signing keypair |
+
+Configuration comes from environment variables: `DATABASE_URL` and `JWT_PUBLIC_KEY_PATH` are required. These are optional: `BIND_ADDR` (default `127.0.0.1:8080`), `JWT_ISSUER` (default `notes-dev-issuer`), `JWT_AUDIENCE` (default `notes-service`), `DB_MAX_CONNECTIONS` (default 10), `RUN_MIGRATIONS` (default `true`) and `RUST_LOG`.
+
+## Authentication and the scope boundary
+
+**This service has no user or team database.** It assumes a separate identity provider (IdP) authenticates people and issues signed JWTs. Every request carries one as `Authorization: Bearer <token>`:
+
+```json
+{
+  "sub": "alice",                 // username: stored as a note's owner
+  "teams": ["platform"],          // team membership
+  "perms": ["notes:share"],       // special permissions
+  "iss": "notes-dev-issuer", "aud": "notes-service", "iat": 1766880000, "exp": 1766883600
+}
+```
+
+The service holds only the IdP's **Ed25519 public key**. It verifies signatures, pins the algorithm to EdDSA so the token header can't choose it, and requires `exp`, `iss`, `aud` and `sub`. It can verify tokens but never issue them.
+
+**Stubbed: the identity provider itself.** [`auth::dev_issuer`](src/auth.rs) and the `mint-token` binary stand in for it, using a dev keypair committed in `dev/keys/`. The private key exists only so dev and tests can mint tokens, and it isn't copied into the Docker image. A real deployment would mount the real IdP's public key, or better, fetch its JWKS (see [What I'd change](#what-id-change-with-more-time)).
+
+Example tokens, valid for a year, are in `dev/tokens/`:
+
+| User | Teams | Permissions |
+|---|---|---|
+| `alice` | platform | `notes:share` |
+| `bob` | platform, ops | — |
+| `carol` | ops | — |
+| `dave` | research | — |
+
+```bash
+curl -H "Authorization: Bearer $(cat dev/tokens/alice.jwt)" localhost:8080/v1/me
+```
+
+## Access model
+
+A note has one **owner**. It may belong to one **owning team**; a note with no team is private. It can also be **shared read-only** with specific other teams, or with everyone ("org-wide").
+
+| Caller | Access | May |
+|---|---|---|
+| Owner | `owner` | everything: edit, delete/restore, move between their own teams, sharing (see below) |
+| Member of the owning team | `write` | read, edit title/body/tags, narrow sharing |
+| Member of a team it's shared with, or anyone if org-wide | `read` | read |
+| Anyone else | `none` | nothing. **404**, so they can't even learn the note exists |
+
+- **Widening** visibility (adding teams, turning on org-wide) needs `write` access **and** the `notes:share` permission.
+- **Narrowing** visibility needs only `write` access. Anyone who can edit a note can always pull back an over-broad share, but only trusted users can publish.
+- A note can only be created in, or moved to, a team the caller belongs to.
+
+Every note response includes the caller's own `access` (`level`, `can_edit`, `can_delete`, `can_share`), so clients don't have to reimplement the policy.
+
+## API
+
+All endpoints except `/healthz` require a bearer token. Errors are [RFC 9457](https://www.rfc-editor.org/rfc/rfc9457) `application/problem+json`.
+
+| Method & path | Purpose | Notes |
+|---|---|---|
+| `GET /healthz` | Liveness + DB check | unauthenticated |
+| `GET /v1/me` | Echo the caller's identity as the service sees it | handy for debugging tokens |
+| `POST /v1/notes` | Create `{title, body?, tags?, team?}` | `201`, `Location`, `ETag: "1"` |
+| `GET /v1/notes` | List visible notes, newest-updated first | `q`, `tag`, `team`, `owner`, `limit` (1–100, default 20), `cursor` |
+| `GET /v1/notes/{id}` | Fetch one note | `ETag`; `If-None-Match` → `304` |
+| `PATCH /v1/notes/{id}` | Partial update `{title?, body?, tags?, team?}` | **`If-Match` required**; `team: null` makes it private (owner only) |
+| `PUT /v1/notes/{id}/sharing` | Replace sharing `{org_wide, teams}` | **`If-Match` required** |
+| `DELETE /v1/notes/{id}` | Soft delete (owner) | **`If-Match` required**; `204` |
+| `POST /v1/notes/{id}/restore` | Undo a delete (owner) | `409` if not deleted |
+
+List responses are `{"items": [...], "next_cursor": "..."}`. Items carry a 280-character `excerpt` instead of the full `body`. `next_cursor` is absent on the last page. `q` uses Postgres `websearch_to_tsquery` syntax (`"exact phrase"`, `-exclude`, `or`), stemmed and weighted over title and body.
+
+Status codes worth knowing: `401` (bad or missing token), `403` (you can see it but may not do that), `404` (doesn't exist *or* you can't see it), `412` (stale `If-Match`; the response carries the current `ETag` and `current_version`), `428` (a write without `If-Match`).
+
+## Design choices I spent the most time on
+
+### 1. Identity and team membership come from JWT claims, not a local user database
+
+Users and teams are almost certainly owned by some other system already (an IdP or directory). Duplicating them here means syncing them and having two sources of truth about who belongs to which team. So the service trusts signed claims and stores identifiers only: `owner` is the token's `sub`, while `team` and `shared_teams` are team names from the claims. The sharing right is an explicit permission claim (`notes:share`), not a role I invented.
+
+The consequences, which I'd defend but want to be explicit about:
+
+- **Team names aren't validated.** You can share with a team name nobody has. There's no directory to check against. That's harmless (it grants nothing to anyone), but it's a UX gap.
+- **Membership changes take effect when a new token is issued.** Revocation is bounded by token lifetime, so tokens should be short-lived (minutes). The one-year example tokens are a dev convenience only.
+- **There's no "list my teams' members" or "rename a team".** Those belong to the directory. A renamed team would orphan its notes unless the IdP uses stable team IDs, which is what I'd ask for.
+- Ed25519 (asymmetric) rather than an HMAC shared secret, so this service *can't* forge tokens even if it's compromised.
+
+### 2. The access model: three levels, 404 instead of 403, and "widen needs permission, narrow doesn't"
+
+The requirement was team collaboration plus *selective* read-only sharing across teams or to everyone. I kept the model to the smallest one that does that: `owner > write (owning team) > read (shared) > none`. The rules live in one pure, unit-tested function ([`notes/policy.rs`](src/notes/policy.rs)).
+
+- **Read-only outside the owning team.** Cross-team *write* would blur who's responsible for a note. If another team needs to edit, the owner moves the note or creates a copy.
+- **404 for invisible notes**, including malformed IDs, so note IDs can't be probed. 403 is reserved for "you can see it, but you can't do that".
+- **Widening is privileged, narrowing isn't.** Publishing to other teams is the risky direction, so it's gated on `notes:share`. Limiting exposure should never be blocked, so any editor can retract a share.
+- **Sharing is stored as columns on the note** (`org_visible boolean`, `shared_teams text[]` with a GIN index), not a join table. The list query's visibility check is then one indexable predicate: `owner = $me OR team = ANY($teams) OR org_visible OR shared_teams && $teams`. The cost is that per-share metadata (who shared, when) has nowhere to live. If that's needed it becomes a `note_shares` table.
+- **The rule exists in two places**: Rust, for single-note operations, and that SQL predicate, for listing. Rather than pretending otherwise, there's a test (`list_visibility_matches_single_note_access`) that builds a matrix of notes and users and asserts both give the same answer for every user.
+
+### 3. Optimistic concurrency: `ETag` / `If-Match`, enforced as a compare-and-swap in SQL
+
+Shared team notes mean two people *will* edit the same note at the same time, and last-write-wins silently throws one person's work away. Each note has a `version`, exposed as a strong `ETag`. Every write to an existing note (PATCH, sharing, DELETE) **must** send `If-Match`. Without it the server returns **428**, so a client can't opt out of the protection by accident. A stale version gets **412**, along with the current version so the client can re-fetch and merge.
+
+The check isn't just in application code, where two requests could both pass it before either writes. The write itself is `UPDATE ... WHERE id = $1 AND version = $2`, so Postgres guarantees exactly one of two racing writers wins. There's a test that fires real concurrent PATCHes and asserts exactly one 200 and one 412 per round. I chose this over pessimistic locks (no lock lifetime or abandoned-lock problems, and it works naturally over stateless HTTP) and over CRDT/OT merging (the right answer for real-time co-editing, but far beyond this scope).
+
+### Also discussed: keyset pagination rather than OFFSET
+
+Listing uses **keyset ("seek") pagination** on `(updated_at, id)`. The cursor is an opaque, *stateless* token: just the sort key of the last row seen. No database cursor or server-side state is held between requests. The next page is `WHERE (updated_at, id) < ($ts, $id) ORDER BY updated_at DESC, id DESC LIMIT n+1`, an index seek on a matching partial index. OFFSET is simpler, but Postgres reads and discards every skipped row, so deep pages get slower in proportion to depth. Offset also repeats or skips rows when notes are created while someone is paging, which is common in a busy shared space. There's a test for exactly that. What keyset gives up: no "jump to page N" and no cheap total count. Neither matters much for a notes feed. Search results are ordered by recency too, not relevance, to keep one consistent keyset order. That's noted below as something I'd revisit.
+
+## Other tradeoffs, briefly
+
+- **Rust + axum + sqlx.** Strong typing at the HTTP and database boundaries with little ceremony. I used runtime-checked queries (`sqlx::query_as`) rather than the compile-time `query!` macros, so building doesn't need a live database or a checked-in `.sqlx` cache. The tests exercise every query against real Postgres instead. sqlx 0.9 rejects runtime-built SQL strings, so the shared column list is spliced in with `concat!`, and the dynamic list query uses `QueryBuilder` with binds only.
+- **Postgres features over extra infrastructure:** a generated `tsvector` column + GIN for full-text search, `text[]` + GIN for tags and shares, and partial indexes `WHERE deleted_at IS NULL` everywhere. No separate search service.
+- **Soft delete** with an owner-only restore: cheap protection against "I deleted the team's runbook". Deleted notes are invisible (404) to everyone, the owner included, except through restore.
+- **UUIDv7 IDs.** Not guessable, and they're time-ordered, so B-tree inserts stay local.
+- **Tags** are case-insensitive labels, normalized (trimmed, lowercased, deduplicated, sorted) and constrained to a small character set. Title ≤ 200 characters, body ≤ 100k characters, and the request body is capped at 512 KB. The limits are enforced both in code and as table `CHECK` constraints.
+- **Migrations run at startup** (`RUN_MIGRATIONS=true`). That's convenient for a single-instance service, but see below.
+- **PATCH merges in the application**, then writes the whole row under the version check. That's safe precisely *because* of the compare-and-swap.
+
+## What I'd change with more time
+
+**Add**
+- **Revision history / audit log**: a `note_revisions` table written in the same transaction as each update. Then a 412 could show the user *what* changed, and team edits would be attributable.
+- **JWKS discovery and key rotation** instead of one static PEM; key ID (`kid`) support.
+- **A team/directory lookup** (or at least stable team IDs in claims) to validate share targets and survive team renames.
+- **OpenAPI** spec generation (e.g. `utoipa`), plus request IDs, metrics and structured JSON logs.
+- **Relevance-ranked search** as a separate sort mode (`ts_rank` with a rank+id keyset), and a "trash" listing for an owner's deleted notes, with a purge job.
+- Rate limiting and per-user quotas; property-based tests for the policy function.
+
+**Change**
+- Move migrations to a separate deploy step once there's more than one instance.
+- Switch to compile-time-checked queries (`sqlx prepare` in CI) once the schema settles.
+- If sharing grows richer (per-share expiry, "shared by"), move `shared_teams` to a `note_shares` table.
+
+**Stop doing**
+- Committing a dev private key and year-long tokens. That's fine for an assessment, but a real repo would generate them at setup (`just keys && just tokens`) and gitignore them.
+- Returning `excerpt` by truncating in SQL with a fixed length. Clients probably want a configurable or field-selectable list shape.
+
+## Testing
+
+`just test` (or `just ci`) runs everything in Docker against the compose Postgres. `#[sqlx::test]` creates a fresh, migrated database **per test**, so tests are isolated and run in parallel.
+
+- **Unit tests (15):** access policy, widening/narrowing detection, cursor encoding, limit bounds, input normalization, `If-Match`/`If-None-Match` parsing, and PATCH's null-versus-absent `team`.
+- **End-to-end tests (18, [`tests/api.rs`](tests/api.rs))** through the real router: rejected tokens (rogue signer, expired, wrong issuer or audience), 404-not-403, team write versus shared read, owner-only moves and deletes, 428/412, a real concurrent-write race, sharing widen/narrow rules, soft delete/restore, pagination stability under inserts, filters and search, and the SQL-versus-Rust policy agreement check.
+
+## Project layout
+
+```
+src/
+  main.rs            startup: config, key, pool, migrations, graceful shutdown
+  lib.rs             router, AppState, /healthz, /v1/me
+  config.rs          environment configuration
+  auth.rs            JWT verification, Principal extractor, dev_issuer stub
+  error.rs           AppError → problem+json
+  notes/
+    policy.rs        who may do what (pure, unit tested)
+    model.rs         rows, request/response types, validation
+    repo.rs          SQL (all writes are version compare-and-swap)
+    pagination.rs    keyset cursor
+    handlers.rs      HTTP handlers, ETag handling
+  bin/mint-token.rs  dev token minting (IdP stub)
+migrations/          schema
+tests/api.rs         end-to-end tests
+dev/                 dev keypair, example tokens, demo script
+```
+
+## How AI was used
+
+The assessment explicitly encouraged AI. This was built in a pair-programming session with **Claude Code (Claude Opus 5.5)**, within the 3-hour limit.
+
+- **Up front, Claude asked questions rather than starting to code:** language, storage, the sharing model, auth, feature scope, CI and repo hosting. Each came with a recommended default. I made the calls, and several changed the design:
+  - **Rust** instead of the suggested Python/FastAPI.
+  - **JWT claims with no user database**, instead of the proposed per-user API keys, with the IdP explicitly stubbed as a scope boundary.
+  - **Selective read-only cross-team and org-wide sharing**, added to the proposed team-only model.
+  - **A local, Docker-based `just ci`** instead of GitHub Actions, and no dependency on GitHub during the assessment.
+  - I questioned cursor pagination as possibly resource-hungry. Claude explained that keyset cursors are stateless and cheaper than OFFSET, and we kept them, with the tradeoff written up above.
+- **Claude wrote the code, tests, tooling and this README** under that direction. It worked in small commits, verified each step against a real Postgres in Docker (the full suite plus the demo script against the built container), and fixed what that turned up. One example: sqlx 0.9 refused runtime-built SQL strings, which led to the `concat!` approach rather than suppressing the check.
+- **I reviewed the design decisions, the rationale and the final code.** The design-choice sections reflect the reasoning we discussed, not after-the-fact justification.
+
+## Commit history
+
+See `git log` for the authoritative history. At the time of writing:
+
+1. Scaffold Rust service: Postgres schema, compose, Dockerfile, Justfile
+2. Add JWT authentication with a dev token issuer stub
+3. Implement notes API with access policy and optimistic concurrency
+4. Apply rustfmt
+5. Add end-to-end API tests against real Postgres
+6. Add example dev tokens and an end-to-end demo script
+7. Add README: design choices, tradeoffs, API reference, AI usage
