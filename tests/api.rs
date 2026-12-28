@@ -525,6 +525,12 @@ async fn concurrent_edits_cannot_both_win(pool: PgPool) {
     }
     let r = app.get(&alice(), &format!("/v1/notes/{id}")).await;
     assert_eq!(r.body["version"], 6);
+
+    // Exactly one revision per successful write: no gaps, no duplicates.
+    let r = app
+        .get(&alice(), &format!("/v1/notes/{id}/revisions"))
+        .await;
+    assert_eq!(versions(&r.body), vec![6, 5, 4, 3, 2, 1]);
 }
 
 // ---------- sharing ----------
@@ -879,4 +885,271 @@ async fn health_check(pool: PgPool) {
     let app = TestApp::new(pool);
     let r = app.call(Method::GET, "/healthz", None, &[], None).await;
     assert_eq!(r.status, StatusCode::OK);
+}
+
+// ---------- revision history ----------
+
+fn versions(page: &Value) -> Vec<i64> {
+    page["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["version"].as_i64().unwrap())
+        .collect()
+}
+
+#[sqlx::test]
+async fn history_records_every_change_with_editor(pool: PgPool) {
+    let app = TestApp::new(pool);
+    let note = app
+        .create(
+            &alice(),
+            json!({"title": "Runbook", "body": "v1", "team": "platform"}),
+        )
+        .await;
+    let id = note.id();
+
+    app.patch(&bob(), &id, "\"1\"", json!({"body": "bob's fix"}))
+        .await;
+    app.share(
+        &alice(),
+        &id,
+        "\"2\"",
+        json!({"org_wide": false, "teams": ["research"]}),
+    )
+    .await;
+    app.patch(
+        &alice(),
+        &id,
+        "\"3\"",
+        json!({"title": "Runbook v2", "tags": ["db"]}),
+    )
+    .await;
+    assert_eq!(
+        app.delete(&alice(), &id, "\"4\"").await.status,
+        StatusCode::NO_CONTENT
+    );
+    let r = app
+        .call(
+            Method::POST,
+            &format!("/v1/notes/{id}/restore"),
+            Some(&alice()),
+            &[],
+            None,
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK);
+
+    let r = app.get(&bob(), &format!("/v1/notes/{id}/revisions")).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let summary: Vec<(i64, String, String, Value)> = r.body["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| {
+            (
+                i["version"].as_i64().unwrap(),
+                i["action"].as_str().unwrap().to_owned(),
+                i["editor"].as_str().unwrap().to_owned(),
+                i["changed"].clone(),
+            )
+        })
+        .collect();
+    let s = |x: &str| x.to_owned();
+    assert_eq!(
+        summary,
+        vec![
+            (6, s("restored"), s("alice"), json!([])),
+            (5, s("deleted"), s("alice"), json!([])),
+            (4, s("edited"), s("alice"), json!(["title", "tags"])),
+            (3, s("shared"), s("alice"), json!(["sharing"])),
+            (2, s("edited"), s("bob"), json!(["body"])),
+            (1, s("created"), s("alice"), json!([])),
+        ]
+    );
+
+    // Full snapshot of an old version.
+    let r = app
+        .get(&alice(), &format!("/v1/notes/{id}/revisions/2"))
+        .await;
+    assert_eq!(r.status, StatusCode::OK);
+    assert_eq!(r.body["body"], "bob's fix");
+    assert_eq!(r.body["title"], "Runbook");
+    assert_eq!(r.body["sharing"]["teams"], json!([]));
+    assert_eq!(
+        app.get(&alice(), &format!("/v1/notes/{id}/revisions/99"))
+            .await
+            .status,
+        StatusCode::NOT_FOUND
+    );
+
+    // Keyset pagination over versions.
+    let page1 = app
+        .get(&alice(), &format!("/v1/notes/{id}/revisions?limit=4"))
+        .await;
+    assert_eq!(versions(&page1.body), vec![6, 5, 4, 3]);
+    let cursor = page1.body["next_cursor"].as_str().unwrap();
+    let page2 = app
+        .get(
+            &alice(),
+            &format!("/v1/notes/{id}/revisions?limit=4&cursor={cursor}"),
+        )
+        .await;
+    assert_eq!(versions(&page2.body), vec![2, 1]);
+    assert!(page2.body.get("next_cursor").is_none());
+}
+
+#[sqlx::test]
+async fn history_requires_edit_access(pool: PgPool) {
+    let app = TestApp::new(pool);
+    let note = app
+        .create(
+            &alice(),
+            json!({"title": "public face", "body": "secret draft", "team": "platform"}),
+        )
+        .await;
+    let id = note.id();
+    app.patch(&alice(), &id, "\"1\"", json!({"body": "cleaned up"}))
+        .await;
+    app.share(
+        &alice(),
+        &id,
+        "\"2\"",
+        json!({"org_wide": false, "teams": ["research"]}),
+    )
+    .await;
+
+    // Dave can read the current note but must not see the earlier draft.
+    assert_eq!(
+        app.get(&dave(), &format!("/v1/notes/{id}")).await.status,
+        StatusCode::OK
+    );
+    for uri in [
+        format!("/v1/notes/{id}/revisions"),
+        format!("/v1/notes/{id}/revisions/1"),
+    ] {
+        assert_eq!(
+            app.get(&dave(), &uri).await.status,
+            StatusCode::FORBIDDEN,
+            "{uri}"
+        );
+        assert_eq!(
+            app.get(&carol(), &uri).await.status,
+            StatusCode::NOT_FOUND,
+            "{uri}"
+        );
+    }
+    let r = app
+        .call(
+            Method::POST,
+            &format!("/v1/notes/{id}/revisions/1/revert"),
+            Some(&dave()),
+            &[(header::IF_MATCH, "\"3\"")],
+            None,
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN);
+}
+
+#[sqlx::test]
+async fn revert_restores_old_content_as_a_new_version(pool: PgPool) {
+    let app = TestApp::new(pool);
+    let note = app
+        .create(
+            &alice(),
+            json!({"title": "Plan", "body": "the good version", "tags": ["a"], "team": "platform"}),
+        )
+        .await;
+    let id = note.id();
+    app.patch(&bob(), &id, "\"1\"", json!({"body": "oops", "tags": ["b"]}))
+        .await;
+    app.share(&alice(), &id, "\"2\"", json!({"org_wide": true}))
+        .await;
+
+    let revert = format!("/v1/notes/{id}/revisions/1/revert");
+    let r = app
+        .call(Method::POST, &revert, Some(&bob()), &[], None)
+        .await;
+    assert_eq!(r.status, StatusCode::PRECONDITION_REQUIRED);
+    let r = app
+        .call(
+            Method::POST,
+            &revert,
+            Some(&bob()),
+            &[(header::IF_MATCH, "\"2\"")],
+            None,
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::PRECONDITION_FAILED);
+
+    let r = app
+        .call(
+            Method::POST,
+            &revert,
+            Some(&bob()),
+            &[(header::IF_MATCH, "\"3\"")],
+            None,
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(r.body["version"], 4);
+    assert_eq!(r.body["body"], "the good version");
+    assert_eq!(r.body["tags"], json!(["a"]));
+    // Sharing is not rolled back by a content revert.
+    assert_eq!(r.body["sharing"]["org_wide"], true);
+
+    let r = app
+        .get(&alice(), &format!("/v1/notes/{id}/revisions?limit=1"))
+        .await;
+    assert_eq!(r.body["items"][0]["action"], "reverted");
+    assert_eq!(r.body["items"][0]["editor"], "bob");
+    assert_eq!(r.body["items"][0]["changed"], json!(["body", "tags"]));
+
+    let r = app
+        .call(
+            Method::POST,
+            &format!("/v1/notes/{id}/revisions/42/revert"),
+            Some(&bob()),
+            &[(header::IF_MATCH, "\"4\"")],
+            None,
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::NOT_FOUND);
+}
+
+#[sqlx::test]
+async fn no_op_writes_do_not_create_versions(pool: PgPool) {
+    let app = TestApp::new(pool);
+    let note = app
+        .create(
+            &alice(),
+            json!({"title": "same", "tags": ["x"], "team": "platform"}),
+        )
+        .await;
+    let id = note.id();
+
+    let r = app
+        .patch(
+            &alice(),
+            &id,
+            "\"1\"",
+            json!({"title": " same ", "tags": ["X"]}),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK);
+    assert_eq!(r.etag(), "\"1\"");
+    let r = app
+        .share(
+            &alice(),
+            &id,
+            "\"1\"",
+            json!({"org_wide": false, "teams": []}),
+        )
+        .await;
+    assert_eq!(r.etag(), "\"1\"");
+
+    let r = app
+        .get(&alice(), &format!("/v1/notes/{id}/revisions"))
+        .await;
+    assert_eq!(versions(&r.body), vec![1]);
 }

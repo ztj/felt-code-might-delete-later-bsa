@@ -15,7 +15,8 @@ use super::{
     },
     pagination::{Cursor, clamp_limit},
     policy::{Access, is_narrowing},
-    repo::{self, ContentChange, NewNote},
+    repo::{self, Audit, ContentChange, NewNote},
+    revisions::RevisionAction,
 };
 use crate::{
     AppState,
@@ -139,20 +140,31 @@ pub async fn update(
     let change = ContentChange {
         title: match req.title {
             Some(t) => validate_title(&t)?,
-            None => current.title,
+            None => current.title.clone(),
         },
         body: match req.body {
             Some(b) => validate_body(b)?,
-            None => current.body,
+            None => current.body.clone(),
         },
         tags: match req.tags {
             Some(t) => normalize_tags(t)?,
-            None => current.tags,
+            None => current.tags.clone(),
         },
         team,
     };
 
-    match repo::update_content(&state.pool, id, expected, change).await? {
+    // Writing identical values would mint a version (and a revision) that
+    // changes nothing; treat it as an idempotent no-op instead.
+    let changed = content_changes(&current, &change);
+    if changed.is_empty() {
+        return Ok(note_response(current, &p));
+    }
+    let audit = Audit {
+        editor: &p.username,
+        action: RevisionAction::Edited,
+        changed,
+    };
+    match repo::update_content(&state.pool, id, expected, change, audit).await? {
         Some(row) => Ok(note_response(row, &p)),
         None => Err(lost_race(&state, id).await),
     }
@@ -172,10 +184,9 @@ pub async fn delete(
         ));
     }
     check_version(&current, expected)?;
-    if repo::soft_delete(&state.pool, id, expected).await? {
-        Ok(StatusCode::NO_CONTENT)
-    } else {
-        Err(lost_race(&state, id).await)
+    match repo::soft_delete(&state.pool, id, expected, &p.username).await? {
+        Some(_) => Ok(StatusCode::NO_CONTENT),
+        None => Err(lost_race(&state, id).await),
     }
 }
 
@@ -193,7 +204,7 @@ pub async fn restore(
     if row.deleted_at.is_none() {
         return Err(AppError::Conflict("note is not deleted".into()));
     }
-    match repo::restore(&state.pool, id).await? {
+    match repo::restore(&state.pool, id, &p.username).await? {
         Some(row) => Ok(note_response(row, &p)),
         None => Err(AppError::Conflict("note is not deleted".into())),
     }
@@ -232,7 +243,15 @@ pub async fn update_sharing(
     }
     check_version(&current, expected)?;
 
-    match repo::update_sharing(&state.pool, id, expected, req.org_wide, teams).await? {
+    if current.org_visible == req.org_wide && current.shared_teams == teams {
+        return Ok(note_response(current, &p));
+    }
+    let audit = Audit {
+        editor: &p.username,
+        action: RevisionAction::Shared,
+        changed: vec!["sharing"],
+    };
+    match repo::update_sharing(&state.pool, id, expected, req.org_wide, teams, audit).await? {
         Some(row) => Ok(note_response(row, &p)),
         None => Err(lost_race(&state, id).await),
     }
@@ -240,20 +259,20 @@ pub async fn update_sharing(
 
 // ---------- helpers ----------
 
-fn note_response(row: NoteRow, p: &Principal) -> Response {
+pub(super) fn note_response(row: NoteRow, p: &Principal) -> Response {
     let tag = etag(row.version);
     ([(header::ETAG, tag)], Json(NoteResponse::new(row, p))).into_response()
 }
 
 /// A live note the caller can at least read; anything else is a 404.
-async fn load_visible(state: &AppState, p: &Principal, id: Uuid) -> AppResult<NoteRow> {
+pub(super) async fn load_visible(state: &AppState, p: &Principal, id: Uuid) -> AppResult<NoteRow> {
     repo::find(&state.pool, id)
         .await?
         .filter(|row| row.deleted_at.is_none() && row.access_for(p) >= Access::Read)
         .ok_or(AppError::NotFound)
 }
 
-fn check_version(current: &NoteRow, expected: i64) -> AppResult<()> {
+pub(super) fn check_version(current: &NoteRow, expected: i64) -> AppResult<()> {
     if current.version == expected {
         Ok(())
     } else {
@@ -263,9 +282,27 @@ fn check_version(current: &NoteRow, expected: i64) -> AppResult<()> {
     }
 }
 
+/// Names of the content fields `change` would alter, for the revision record.
+pub(super) fn content_changes(current: &NoteRow, change: &ContentChange) -> Vec<&'static str> {
+    let mut changed = Vec::new();
+    if current.title != change.title {
+        changed.push("title");
+    }
+    if current.body != change.body {
+        changed.push("body");
+    }
+    if current.tags != change.tags {
+        changed.push("tags");
+    }
+    if current.team != change.team {
+        changed.push("team");
+    }
+    changed
+}
+
 /// The compare-and-swap matched no row: either someone wrote in between our
 /// read and our write, or the note was deleted.
-async fn lost_race(state: &AppState, id: Uuid) -> AppError {
+pub(super) async fn lost_race(state: &AppState, id: Uuid) -> AppError {
     match repo::find(&state.pool, id).await {
         Ok(Some(row)) if row.deleted_at.is_none() => AppError::PreconditionFailed {
             current: row.version,
@@ -276,7 +313,7 @@ async fn lost_race(state: &AppState, id: Uuid) -> AppError {
 }
 
 /// `If-Match` uses strong comparison and we only accept a single ETag.
-fn parse_if_match(headers: &HeaderMap) -> AppResult<i64> {
+pub(super) fn parse_if_match(headers: &HeaderMap) -> AppResult<i64> {
     let value = headers
         .get(header::IF_MATCH)
         .ok_or(AppError::PreconditionRequired)?;
