@@ -1412,6 +1412,11 @@
           },
           "level": {
             "type": "string",
+            "enum": [
+              "read",
+              "write",
+              "owner"
+            ],
             "example": "write"
           }
         }
@@ -1423,20 +1428,31 @@
         ],
         "properties": {
           "body": {
-            "type": "string"
+            "type": "string",
+            "maxLength": 100000
           },
           "tags": {
             "type": "array",
             "items": {
-              "type": "string"
-            }
+              "type": "string",
+              "maxLength": 40,
+              "minLength": 1,
+              "pattern": "^\\s*[\\p{L}\\p{N}_./-]+\\s*$"
+            },
+            "maxItems": 20
           },
           "team": {
             "type": "string",
-            "description": "Owning team; omit for a private note. Caller must be a member."
+            "description": "Owning team; omit for a private note. Caller must be a member.",
+            "maxLength": 100,
+            "minLength": 1,
+            "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*[^\\s\\u0000-\\u001F\\u007F-\\u009F][^\\u0000-\\u001F\\u007F-\\u009F]*$"
           },
           "title": {
-            "type": "string"
+            "type": "string",
+            "maxLength": 200,
+            "minLength": 1,
+            "pattern": "\\S"
           }
         },
         "additionalProperties": false
@@ -1464,17 +1480,28 @@
           "permissions": {
             "type": "array",
             "items": {
-              "type": "string"
-            }
+              "type": "string",
+              "maxLength": 100,
+              "minLength": 1,
+              "pattern": "^[^\\s\\u0000-\\u001F\\u007F-\\u009F](?:[^\\u0000-\\u001F\\u007F-\\u009F]*[^\\s\\u0000-\\u001F\\u007F-\\u009F])?$"
+            },
+            "uniqueItems": true
           },
           "teams": {
             "type": "array",
             "items": {
-              "type": "string"
-            }
+              "type": "string",
+              "maxLength": 100,
+              "minLength": 1,
+              "pattern": "^[^\\s\\u0000-\\u001F\\u007F-\\u009F](?:[^\\u0000-\\u001F\\u007F-\\u009F]*[^\\s\\u0000-\\u001F\\u007F-\\u009F])?$"
+            },
+            "uniqueItems": true
           },
           "username": {
-            "type": "string"
+            "type": "string",
+            "maxLength": 100,
+            "minLength": 1,
+            "pattern": "^[^\\s\\u0000-\\u001F\\u007F-\\u009F](?:[^\\u0000-\\u001F\\u007F-\\u009F]*[^\\s\\u0000-\\u001F\\u007F-\\u009F])?$"
           }
         }
       },
@@ -1490,14 +1517,16 @@
           "sharing",
           "access",
           "created_at",
-          "updated_at"
+          "updated_at",
+          "team"
         ],
         "properties": {
           "access": {
             "$ref": "#/components/schemas/CallerAccess"
           },
           "body": {
-            "type": "string"
+            "type": "string",
+            "maxLength": 100000
           },
           "created_at": {
             "type": "string",
@@ -1508,7 +1537,10 @@
             "format": "uuid"
           },
           "owner": {
-            "type": "string"
+            "type": "string",
+            "maxLength": 100,
+            "minLength": 1,
+            "pattern": "^[^\\s\\u0000-\\u001F\\u007F-\\u009F](?:[^\\u0000-\\u001F\\u007F-\\u009F]*[^\\s\\u0000-\\u001F\\u007F-\\u009F])?$"
           },
           "sharing": {
             "$ref": "#/components/schemas/Sharing"
@@ -1516,17 +1548,28 @@
           "tags": {
             "type": "array",
             "items": {
-              "type": "string"
-            }
+              "type": "string",
+              "maxLength": 40,
+              "minLength": 1,
+              "pattern": "^[\\p{L}\\p{N}_./-]+$"
+            },
+            "maxItems": 20,
+            "uniqueItems": true
           },
           "team": {
             "type": [
               "string",
               "null"
-            ]
+            ],
+            "maxLength": 100,
+            "minLength": 1,
+            "pattern": "^[^\\s\\u0000-\\u001F\\u007F-\\u009F](?:[^\\u0000-\\u001F\\u007F-\\u009F]*[^\\s\\u0000-\\u001F\\u007F-\\u009F])?$"
           },
           "title": {
-            "type": "string"
+            "type": "string",
+            "maxLength": 200,
+            "minLength": 1,
+            "pattern": "\\S"
           },
           "updated_at": {
             "type": "string",
@@ -1551,7 +1594,8 @@
           "sharing",
           "access",
           "created_at",
-          "updated_at"
+          "updated_at",
+          "team"
         ],
         "properties": {
           "access": {
@@ -1562,14 +1606,18 @@
             "format": "date-time"
           },
           "excerpt": {
-            "type": "string"
+            "type": "string",
+            "maxLength": 280
           },
           "id": {
             "type": "string",
             "format": "uuid"
           },
           "owner": {
-            "type": "string"
+            "type": "string",
+            "maxLength": 100,
+            "minLength": 1,
+            "pattern": "^[^\\s\\u0000-\\u001F\\u007F-\\u009F](?:[^\\u0000-\\u001F\\u007F-\\u009F]*[^\\s\\u0000-\\u001F\\u007F-\\u009F])?$"
           },
           "sharing": {
             "$ref": "#/components/schemas/Sharing"
@@ -1577,17 +1625,28 @@
           "tags": {
             "type": "array",
             "items": {
-              "type": "string"
-            }
+              "type": "string",
+              "maxLength": 40,
+              "minLength": 1,
+              "pattern": "^[\\p{L}\\p{N}_./-]+$"
+            },
+            "maxItems": 20,
+            "uniqueItems": true
           },
           "team": {
             "type": [
               "string",
               "null"
-            ]
+            ],
+            "maxLength": 100,
+            "minLength": 1,
+            "pattern": "^[^\\s\\u0000-\\u001F\\u007F-\\u009F](?:[^\\u0000-\\u001F\\u007F-\\u009F]*[^\\s\\u0000-\\u001F\\u007F-\\u009F])?$"
           },
           "title": {
-            "type": "string"
+            "type": "string",
+            "maxLength": 200,
+            "minLength": 1,
+            "pattern": "\\S"
           },
           "updated_at": {
             "type": "string",
@@ -1620,7 +1679,8 @@
                 "sharing",
                 "access",
                 "created_at",
-                "updated_at"
+                "updated_at",
+                "team"
               ],
               "properties": {
                 "access": {
@@ -1631,14 +1691,18 @@
                   "format": "date-time"
                 },
                 "excerpt": {
-                  "type": "string"
+                  "type": "string",
+                  "maxLength": 280
                 },
                 "id": {
                   "type": "string",
                   "format": "uuid"
                 },
                 "owner": {
-                  "type": "string"
+                  "type": "string",
+                  "maxLength": 100,
+                  "minLength": 1,
+                  "pattern": "^[^\\s\\u0000-\\u001F\\u007F-\\u009F](?:[^\\u0000-\\u001F\\u007F-\\u009F]*[^\\s\\u0000-\\u001F\\u007F-\\u009F])?$"
                 },
                 "sharing": {
                   "$ref": "#/components/schemas/Sharing"
@@ -1646,17 +1710,28 @@
                 "tags": {
                   "type": "array",
                   "items": {
-                    "type": "string"
-                  }
+                    "type": "string",
+                    "maxLength": 40,
+                    "minLength": 1,
+                    "pattern": "^[\\p{L}\\p{N}_./-]+$"
+                  },
+                  "maxItems": 20,
+                  "uniqueItems": true
                 },
                 "team": {
                   "type": [
                     "string",
                     "null"
-                  ]
+                  ],
+                  "maxLength": 100,
+                  "minLength": 1,
+                  "pattern": "^[^\\s\\u0000-\\u001F\\u007F-\\u009F](?:[^\\u0000-\\u001F\\u007F-\\u009F]*[^\\s\\u0000-\\u001F\\u007F-\\u009F])?$"
                 },
                 "title": {
-                  "type": "string"
+                  "type": "string",
+                  "maxLength": 200,
+                  "minLength": 1,
+                  "pattern": "\\S"
                 },
                 "updated_at": {
                   "type": "string",
@@ -1698,20 +1773,40 @@
               ],
               "properties": {
                 "action": {
-                  "type": "string"
+                  "type": "string",
+                  "enum": [
+                    "baseline",
+                    "created",
+                    "edited",
+                    "shared",
+                    "reverted",
+                    "deleted",
+                    "restored"
+                  ]
                 },
                 "changed": {
                   "type": "array",
                   "items": {
-                    "type": "string"
-                  }
+                    "type": "string",
+                    "enum": [
+                      "title",
+                      "body",
+                      "tags",
+                      "team",
+                      "sharing"
+                    ]
+                  },
+                  "uniqueItems": true
                 },
                 "created_at": {
                   "type": "string",
                   "format": "date-time"
                 },
                 "editor": {
-                  "type": "string"
+                  "type": "string",
+                  "maxLength": 100,
+                  "minLength": 1,
+                  "pattern": "^[^\\s\\u0000-\\u001F\\u007F-\\u009F](?:[^\\u0000-\\u001F\\u007F-\\u009F]*[^\\s\\u0000-\\u001F\\u007F-\\u009F])?$"
                 },
                 "version": {
                   "type": "integer",
@@ -1755,15 +1850,22 @@
             "type": "integer",
             "format": "int32",
             "example": 412,
-            "minimum": 0
+            "maximum": 599,
+            "minimum": 400
           },
           "title": {
             "type": "string",
-            "example": "Precondition Failed"
+            "example": "Precondition Failed",
+            "maxLength": 200,
+            "minLength": 1,
+            "pattern": "\\S"
           },
           "type": {
             "type": "string",
             "description": "Always `about:blank`: the status code carries the meaning.",
+            "enum": [
+              "about:blank"
+            ],
             "example": "about:blank"
           }
         }
@@ -1780,20 +1882,40 @@
         ],
         "properties": {
           "action": {
-            "type": "string"
+            "type": "string",
+            "enum": [
+              "baseline",
+              "created",
+              "edited",
+              "shared",
+              "reverted",
+              "deleted",
+              "restored"
+            ]
           },
           "changed": {
             "type": "array",
             "items": {
-              "type": "string"
-            }
+              "type": "string",
+              "enum": [
+                "title",
+                "body",
+                "tags",
+                "team",
+                "sharing"
+              ]
+            },
+            "uniqueItems": true
           },
           "created_at": {
             "type": "string",
             "format": "date-time"
           },
           "editor": {
-            "type": "string"
+            "type": "string",
+            "maxLength": 100,
+            "minLength": 1,
+            "pattern": "^[^\\s\\u0000-\\u001F\\u007F-\\u009F](?:[^\\u0000-\\u001F\\u007F-\\u009F]*[^\\s\\u0000-\\u001F\\u007F-\\u009F])?$"
           },
           "version": {
             "type": "integer",
@@ -1813,11 +1935,13 @@
               "title",
               "body",
               "tags",
-              "sharing"
+              "sharing",
+              "team"
             ],
             "properties": {
               "body": {
-                "type": "string"
+                "type": "string",
+                "maxLength": 100000
               },
               "note_id": {
                 "type": "string",
@@ -1829,17 +1953,28 @@
               "tags": {
                 "type": "array",
                 "items": {
-                  "type": "string"
-                }
+                  "type": "string",
+                  "maxLength": 40,
+                  "minLength": 1,
+                  "pattern": "^[\\p{L}\\p{N}_./-]+$"
+                },
+                "maxItems": 20,
+                "uniqueItems": true
               },
               "team": {
                 "type": [
                   "string",
                   "null"
-                ]
+                ],
+                "maxLength": 100,
+                "minLength": 1,
+                "pattern": "^[^\\s\\u0000-\\u001F\\u007F-\\u009F](?:[^\\u0000-\\u001F\\u007F-\\u009F]*[^\\s\\u0000-\\u001F\\u007F-\\u009F])?$"
               },
               "title": {
-                "type": "string"
+                "type": "string",
+                "maxLength": 200,
+                "minLength": 1,
+                "pattern": "\\S"
               }
             }
           }
@@ -1858,8 +1993,12 @@
           "teams": {
             "type": "array",
             "items": {
-              "type": "string"
-            }
+              "type": "string",
+              "maxLength": 100,
+              "minLength": 1,
+              "pattern": "^[^\\s\\u0000-\\u001F\\u007F-\\u009F](?:[^\\u0000-\\u001F\\u007F-\\u009F]*[^\\s\\u0000-\\u001F\\u007F-\\u009F])?$"
+            },
+            "uniqueItems": true
           }
         }
       },
@@ -1877,9 +2016,13 @@
           "teams": {
             "type": "array",
             "items": {
-              "type": "string"
+              "type": "string",
+              "maxLength": 100,
+              "minLength": 1,
+              "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*[^\\s\\u0000-\\u001F\\u007F-\\u009F][^\\u0000-\\u001F\\u007F-\\u009F]*$"
             },
-            "description": "Additional teams that may read the note."
+            "description": "Additional teams that may read the note.",
+            "maxItems": 50
           }
         },
         "additionalProperties": false
@@ -1889,23 +2032,34 @@
         "description": "Partial update. Absent fields are left unchanged. Only `team` may be\n`null` (it has a meaning there); elsewhere `null` would just be a second\nway of writing \"absent\", so it is refused.",
         "properties": {
           "body": {
-            "type": "string"
+            "type": "string",
+            "maxLength": 100000
           },
           "tags": {
             "type": "array",
             "items": {
-              "type": "string"
-            }
+              "type": "string",
+              "maxLength": 40,
+              "minLength": 1,
+              "pattern": "^\\s*[\\p{L}\\p{N}_./-]+\\s*$"
+            },
+            "maxItems": 20
           },
           "team": {
             "type": [
               "string",
               "null"
             ],
-            "description": "Absent = unchanged, `null` = make private, `\"team\"` = move to team (owner only)."
+            "description": "Absent = unchanged, `null` = make private, `\"team\"` = move to team (owner only).",
+            "maxLength": 100,
+            "minLength": 1,
+            "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*[^\\s\\u0000-\\u001F\\u007F-\\u009F][^\\u0000-\\u001F\\u007F-\\u009F]*$"
           },
           "title": {
-            "type": "string"
+            "type": "string",
+            "maxLength": 200,
+            "minLength": 1,
+            "pattern": "\\S"
           }
         },
         "additionalProperties": false

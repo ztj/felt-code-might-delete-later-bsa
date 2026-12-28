@@ -1,25 +1,40 @@
 //! Facts the `OpenAPI` document must state, taken from the code's own
 //! constants rather than restated in annotations, so the two cannot drift.
 
-use serde_json::json;
+use serde_json::{Value, json};
 use utoipa::{
     Modify,
     openapi::{
-        self, Content, Header, HttpMethod, ObjectBuilder, Ref, RefOr, ResponseBuilder, Type,
+        self, Array, Content, Header, HttpMethod, Object, ObjectBuilder, Ref, RefOr,
+        ResponseBuilder, Schema, Type,
         path::{Operation, ParameterIn},
-        schema::{KnownFormat, SchemaFormat},
+        schema::{ArrayItems, KnownFormat, SchemaFormat, SchemaType},
     },
 };
 
-use crate::notes::{
-    handlers::IF_MATCH_PATTERN,
-    pagination::{DEFAULT_LIMIT, MAX_LIMIT},
+use crate::{
+    auth::MAX_IDENTIFIER_CHARS,
+    notes::{
+        handlers::IF_MATCH_PATTERN,
+        model::{
+            EXCERPT_CHARS, MAX_BODY_CHARS, MAX_SHARED_TEAMS, MAX_TAG_CHARS, MAX_TAGS,
+            MAX_TITLE_CHARS,
+        },
+        pagination::{DEFAULT_LIMIT, MAX_LIMIT},
+        policy::Access,
+        revisions::{BASELINE_ACTION, CHANGEABLE_FIELDS, RevisionAction},
+    },
 };
 
 pub struct Facts;
 
 impl Modify for Facts {
     fn modify(&self, openapi: &mut openapi::OpenApi) {
+        if let Some(components) = openapi.components.as_mut() {
+            for (name, schema) in &mut components.schemas {
+                walk(schema, REQUEST_SCHEMAS.contains(&name.as_str()));
+            }
+        }
         for item in openapi.paths.paths.values_mut() {
             for method in [
                 HttpMethod::Get,
@@ -140,4 +155,142 @@ fn problem(description: &str) -> RefOr<openapi::Response> {
             Content::new(Some(Ref::from_schema_name("Problem"))),
         )
         .into()
+}
+
+// ---------- schema constraints ----------
+
+/// Request bodies describe what is accepted before normalization (trimming,
+/// lowercasing, deduplication); every other schema describes a response,
+/// so it can promise the normalized form.
+const REQUEST_SCHEMAS: [&str; 3] = ["CreateNote", "UpdateNote", "SharingUpdate"];
+
+/// No C0 or C1 control characters, and something besides whitespace
+/// (requests are trimmed, so surrounding whitespace is allowed).
+const NO_CONTROLS: &str = r"^[^\u0000-\u001F\u007F-\u009F]*[^\s\u0000-\u001F\u007F-\u009F][^\u0000-\u001F\u007F-\u009F]*$";
+/// Not only whitespace: titles are trimmed, then must be non-empty.
+const NOT_BLANK: &str = r"\S";
+/// See `model::normalize_tag`: letters, digits and `-_./`, trimmed in requests.
+const TAG_REQUEST: &str = r"^\s*[\p{L}\p{N}_./-]+\s*$";
+const TAG_RESPONSE: &str = r"^[\p{L}\p{N}_./-]+$";
+/// No control characters, and no leading or trailing whitespace.
+const CANONICAL_IDENTIFIER: &str = r"^[^\s\u0000-\u001F\u007F-\u009F](?:[^\u0000-\u001F\u007F-\u009F]*[^\s\u0000-\u001F\u007F-\u009F])?$";
+
+/// Apply [`constrain`] to every property, at any depth: generic responses
+/// such as `Page<NoteSummary>` carry inlined copies of their item schema.
+fn walk(schema: &mut RefOr<Schema>, request: bool) {
+    let RefOr::T(schema) = schema else { return };
+    match schema {
+        Schema::Object(object) => {
+            for (name, property) in &mut object.properties {
+                constrain(name, property, request);
+                walk(property, request);
+            }
+            // Responses always carry `team`, as null for a private note.
+            if !request
+                && object.properties.contains_key("team")
+                && !object.required.iter().any(|r| r == "team")
+            {
+                object.required.push("team".to_owned());
+            }
+        }
+        Schema::Array(array) => {
+            if let ArrayItems::RefOrSchema(items) = &mut array.items {
+                walk(items, request);
+            }
+        }
+        Schema::AllOf(all) => {
+            for part in &mut all.items {
+                walk(part, request);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn constrain(name: &str, property: &mut RefOr<Schema>, request: bool) {
+    let RefOr::T(schema) = property else { return };
+    match (name, schema) {
+        ("title", Schema::Object(o)) => {
+            length(o, 1, MAX_TITLE_CHARS);
+            o.pattern = Some(NOT_BLANK.to_owned());
+        }
+        ("body", Schema::Object(o)) => o.max_length = Some(MAX_BODY_CHARS),
+        ("excerpt", Schema::Object(o)) => {
+            o.max_length = usize::try_from(EXCERPT_CHARS).ok();
+        }
+        ("team" | "owner" | "editor" | "username", Schema::Object(o)) => identifier(o, request),
+        ("tags", Schema::Array(a)) => {
+            a.max_items = Some(MAX_TAGS);
+            a.unique_items = !request;
+            each(a, |o| {
+                length(o, 1, MAX_TAG_CHARS);
+                o.pattern = Some(if request { TAG_REQUEST } else { TAG_RESPONSE }.to_owned());
+            });
+        }
+        ("teams" | "permissions", Schema::Array(a)) => {
+            if request {
+                a.max_items = Some(MAX_SHARED_TEAMS);
+            }
+            a.unique_items = !request;
+            each(a, |o| identifier(o, request));
+        }
+        ("changed", Schema::Array(a)) => {
+            a.unique_items = true;
+            each(a, |o| one_of(o, CHANGEABLE_FIELDS));
+        }
+        ("level", Schema::Object(o)) => {
+            one_of(
+                o,
+                [Access::Read, Access::Write, Access::Owner].map(Access::as_str),
+            );
+        }
+        ("action", Schema::Object(o)) => {
+            let mut actions = vec![BASELINE_ACTION];
+            actions.extend(RevisionAction::ALL.map(RevisionAction::as_str));
+            one_of(o, actions);
+        }
+        // Problem: only error statuses, and always about:blank.
+        ("status", Schema::Object(o)) if is_integer(o) => {
+            o.minimum = Some(400.into());
+            o.maximum = Some(599.into());
+        }
+        ("type", Schema::Object(o)) => one_of(o, ["about:blank"]),
+        _ => {}
+    }
+}
+
+fn length(o: &mut Object, min: usize, max: usize) {
+    o.min_length = Some(min);
+    o.max_length = Some(max);
+}
+
+/// See `auth::check_identifier`. NFC cannot be expressed as a pattern, so
+/// the description of the security scheme states it.
+fn identifier(o: &mut Object, request: bool) {
+    length(o, 1, MAX_IDENTIFIER_CHARS);
+    // Requests are trimmed before checking; responses are already canonical.
+    o.pattern = Some(
+        if request {
+            NO_CONTROLS
+        } else {
+            CANONICAL_IDENTIFIER
+        }
+        .to_owned(),
+    );
+}
+
+fn one_of<'a>(o: &mut Object, values: impl IntoIterator<Item = &'a str>) {
+    o.enum_values = Some(values.into_iter().map(Value::from).collect());
+}
+
+fn each(array: &mut Array, f: impl Fn(&mut Object)) {
+    if let ArrayItems::RefOrSchema(items) = &mut array.items
+        && let RefOr::T(Schema::Object(o)) = items.as_mut()
+    {
+        f(o);
+    }
+}
+
+fn is_integer(o: &Object) -> bool {
+    matches!(o.schema_type, SchemaType::Type(Type::Integer))
 }

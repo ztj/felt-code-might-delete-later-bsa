@@ -38,7 +38,23 @@ pub enum RevisionAction {
     Restored,
 }
 
+/// Recorded only by the migration that introduced history, for notes that
+/// already existed. Never written by the service.
+pub const BASELINE_ACTION: &str = "baseline";
+
+/// Every value a revision's `changed` list can hold.
+pub const CHANGEABLE_FIELDS: [&str; 5] = ["title", "body", "tags", "team", "sharing"];
+
 impl RevisionAction {
+    pub const ALL: [Self; 6] = [
+        Self::Created,
+        Self::Edited,
+        Self::Shared,
+        Self::Reverted,
+        Self::Deleted,
+        Self::Restored,
+    ];
+
     /// Must match the `note_revisions_action` CHECK constraint.
     pub fn as_str(self) -> &'static str {
         match self {
