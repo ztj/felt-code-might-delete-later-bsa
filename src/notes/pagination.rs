@@ -33,9 +33,11 @@ impl Cursor {
         let raw = URL_SAFE_NO_PAD.decode(token).map_err(|_| invalid())?;
         let raw = std::str::from_utf8(&raw).map_err(|_| invalid())?;
         let (micros, id) = raw.split_once('.').ok_or_else(invalid)?;
-        let micros: i128 = micros.parse().map_err(|_| invalid())?;
+        // i64 micros spans every representable date; widening before scaling
+        // means the multiplication cannot overflow on hostile input.
+        let micros: i64 = micros.parse().map_err(|_| invalid())?;
         Ok(Self {
-            updated_at: OffsetDateTime::from_unix_timestamp_nanos(micros * 1_000)
+            updated_at: OffsetDateTime::from_unix_timestamp_nanos(i128::from(micros) * 1_000)
                 .map_err(|_| invalid())?,
             id: id.parse().map_err(|_| invalid())?,
         })
@@ -78,5 +80,55 @@ mod tests {
         assert_eq!(clamp_limit(Some(100)).unwrap(), 100);
         assert!(clamp_limit(Some(0)).is_err());
         assert!(clamp_limit(Some(101)).is_err());
+    }
+}
+
+#[cfg(test)]
+mod properties {
+    use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+    use proptest::prelude::*;
+    use time::OffsetDateTime;
+    use uuid::Uuid;
+
+    use super::{Cursor, MAX_LIMIT, clamp_limit};
+
+    /// 0001-01-01 .. 9999-12-31, in microseconds: what both Postgres and `time` represent.
+    const MIN_MICROS: i64 = -62_135_596_800_000_000;
+    const MAX_MICROS: i64 = 253_402_300_799_999_999;
+
+    proptest! {
+        #[test]
+        fn cursors_round_trip(micros in MIN_MICROS..=MAX_MICROS, id in any::<u128>()) {
+            let cursor = Cursor {
+                updated_at: OffsetDateTime::from_unix_timestamp_nanos(i128::from(micros) * 1_000)
+                    .unwrap(),
+                id: Uuid::from_u128(id),
+            };
+            prop_assert_eq!(Cursor::decode(&cursor.encode()).unwrap(), cursor);
+        }
+
+        /// Cursors come straight from clients: no input may panic the decoder.
+        #[test]
+        fn decoding_arbitrary_text_never_panics(token in any::<String>()) {
+            let _ = Cursor::decode(&token);
+        }
+
+        /// Well-formed base64 around junk reaches the inner parser.
+        #[test]
+        fn decoding_arbitrary_payloads_never_panics(bytes in prop::collection::vec(any::<u8>(), 0..64)) {
+            let _ = Cursor::decode(&URL_SAFE_NO_PAD.encode(bytes));
+        }
+
+        /// Correctly shaped payloads with out-of-range numbers must be rejected, not panic.
+        #[test]
+        fn decoding_out_of_range_timestamps_never_panics(micros in any::<i128>(), id in any::<u128>()) {
+            let token = URL_SAFE_NO_PAD.encode(format!("{micros}.{}", Uuid::from_u128(id)));
+            let _ = Cursor::decode(&token);
+        }
+
+        #[test]
+        fn limit_is_accepted_exactly_when_in_range(n in any::<u32>()) {
+            prop_assert_eq!(clamp_limit(Some(n)).is_ok(), (1..=MAX_LIMIT).contains(&n));
+        }
     }
 }
