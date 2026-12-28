@@ -17,6 +17,9 @@ pub const DEFAULT_ISSUER: &str = "notes-dev-issuer";
 pub const DEFAULT_AUDIENCE: &str = "notes-service";
 
 impl Config {
+    /// # Errors
+    ///
+    /// Fails if a required variable is missing or a value does not parse.
     pub fn from_env() -> Result<Self> {
         Ok(Self {
             database_url: required("DATABASE_URL")?,

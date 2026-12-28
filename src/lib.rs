@@ -1,7 +1,7 @@
 pub mod auth;
 pub mod config;
 pub mod error;
-pub mod notes;
+mod notes;
 
 use std::sync::Arc;
 
@@ -89,11 +89,18 @@ fn api_router() -> OpenApiRouter<AppState> {
         )
 }
 
-/// The OpenAPI document for exactly the routes `build_app` serves.
+/// The `OpenAPI` document for exactly the routes [`build_app`] serves.
+#[must_use]
 pub fn openapi() -> utoipa::openapi::OpenApi {
     api_router().into_openapi()
 }
 
+/// The complete HTTP service: API routes, `/openapi.json`, `/docs`, and middleware.
+///
+/// # Panics
+///
+/// Only if the generated `OpenAPI` document cannot be serialized to JSON, which
+/// would be a bug in the annotations caught by the test suite.
 pub fn build_app(state: AppState) -> Router {
     let (router, spec) = api_router().split_for_parts();
     let spec_json = spec.to_pretty_json().expect("OpenAPI document serializes");

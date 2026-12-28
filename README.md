@@ -35,7 +35,7 @@ The only prerequisites are **Docker** and **[just](https://github.com/casey/just
 | `just up` / `just down` / `just nuke` | Start, stop, or stop and delete data for the compose stack (Postgres 17 + API) |
 | `just demo` | Scripted tour: create, team edit, stale-ETag 412, sharing, read-only access, search |
 | `just test [args]` | `cargo test` in a Rust container on the compose network, against the compose Postgres |
-| `just ci` | `cargo fmt --check`, `clippy -D warnings`, then `cargo test`, all in Docker. This is the CI entry point. |
+| `just ci` | `cargo fmt --check`, strict clippy (see below), then `cargo test`, all in Docker. This is the CI entry point. |
 | `just db` / `just run` / `just test-local` | Host-side development against the compose Postgres |
 | `just openapi` | Regenerate the committed [`openapi.json`](openapi.json) from the code |
 | `just token alice --team platform --perm notes:share` | Mint a dev token |
@@ -166,6 +166,11 @@ Listing uses **keyset ("seek") pagination** on `(updated_at, id)`. The cursor is
 - **UUIDv7 IDs.** Not guessable, and they're time-ordered, so B-tree inserts stay local.
 - **Tags** are case-insensitive labels, normalized (trimmed, lowercased, deduplicated, sorted) and constrained to a small character set. Title ≤ 200 characters, body ≤ 100k characters, and the request body is capped at 512 KB. The limits are enforced both in code and as table `CHECK` constraints.
 - **Migrations run at startup** (`RUN_MIGRATIONS=true`). That's convenient for a single-instance service, but see below.
+- **Strict lints with no escape hatches.** `Cargo.toml` denies `clippy::pedantic`, `shadow_unrelated`, `shadow_same` and `allow_attributes_without_reason`, and the codebase has **no** `#[allow]`/`#[expect]` overrides. Getting there improved the design, not just the formatting:
+  - The `notes` module became private, so the library's real public surface is `build_app`, `openapi`, `auth` and `config`, each with documented errors and panics.
+  - Making it private exposed revision actions that were hard-coded as SQL literals; they now all flow through `RevisionAction`.
+  - The PATCH `team` field's `Option<Option<String>>` became an explicit tri-state `Patch<T> { Absent, Null, Value }`.
+  - Test responses got descriptive names (`stale`, `widened`, `reverted`, ...) instead of a rebound `r`.
 - **PATCH merges in the application**, then writes the whole row under the version check. That's safe precisely *because* of the compare-and-swap.
 
 ## What I'd change with more time
@@ -233,7 +238,7 @@ The assessment explicitly encouraged AI. This was built in a pair-programming se
   - **A local, Docker-based `just ci`** instead of GitHub Actions, and no dependency on GitHub during the assessment.
   - I questioned cursor pagination as possibly resource-hungry. Claude explained that keyset cursors are stateless and cheaper than OFFSET, and we kept them, with the tradeoff written up above.
 - **After the core was done, with time to spare, I chose revision history** from Claude's list of follow-ups. Claude proposed the design (atomic snapshot in the same statement as the write, editor-only history, content-only revert) before building it.
-- **I then asked for a generated OpenAPI spec**, followed by a much stricter clippy configuration (`pedantic` and the shadowing lints, all denied) before my review. I confirmed each local lint override interactively.
+- **I then asked for a generated OpenAPI spec**, followed by a much stricter clippy configuration (`pedantic` and the shadowing lints, all denied) before my review. I asked Claude to confirm any local override with me first. It brought me the two cases where an override was plausible (`option_option` on the PATCH body, and `shadow_unrelated` across the tests), and I chose a real fix both times, so there are no overrides.
 - **Claude wrote the code, tests, tooling and this README** under that direction. It worked in small commits, verified each step against a real Postgres in Docker (the full suite plus the demo script against the built container), and fixed what that turned up. One example: sqlx 0.9 refused runtime-built SQL strings, which led to the `concat!` approach rather than suppressing the check.
 - **I reviewed the design decisions, the rationale and the final code.** The design-choice sections reflect the reasoning we discussed, not after-the-fact justification.
 
@@ -250,3 +255,5 @@ See `git log` for the authoritative history. At the time of writing:
 7. Add README: design choices, tradeoffs, API reference, AI usage
 8. Add note revision history with revert
 9. Document revision history and add it to the demo
+10. Add generated OpenAPI 3.1 spec and Swagger UI
+11. Enforce strict clippy (pedantic + shadowing) with no overrides

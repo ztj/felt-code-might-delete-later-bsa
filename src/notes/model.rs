@@ -14,7 +14,7 @@ pub const MAX_BODY_CHARS: usize = 100_000;
 pub const MAX_TAGS: usize = 20;
 pub const MAX_TAG_CHARS: usize = 40;
 pub const MAX_SHARED_TEAMS: usize = 50;
-pub const EXCERPT_CHARS: usize = 280;
+pub const EXCERPT_CHARS: i32 = 280;
 
 #[derive(Debug, Clone, sqlx::FromRow)]
 pub struct NoteRow {
@@ -70,14 +70,17 @@ pub struct UpdateNote {
     pub body: Option<String>,
     pub tags: Option<Vec<String>>,
     /// Absent = unchanged, `null` = make private, `"team"` = move to team (owner only).
-    #[serde(default, deserialize_with = "double_option")]
+    #[serde(default)]
     #[schema(value_type = Option<String>)]
-    pub team: Option<Option<String>>,
+    pub team: Patch<String>,
 }
 
 impl UpdateNote {
     pub fn is_empty(&self) -> bool {
-        self.title.is_none() && self.body.is_none() && self.tags.is_none() && self.team.is_none()
+        self.title.is_none()
+            && self.body.is_none()
+            && self.tags.is_none()
+            && self.team == Patch::Absent
     }
 }
 
@@ -107,12 +110,37 @@ pub struct ListParams {
     pub cursor: Option<String>,
 }
 
-fn double_option<'de, D, T>(d: D) -> Result<Option<Option<T>>, D::Error>
-where
-    D: Deserializer<'de>,
-    T: Deserialize<'de>,
-{
-    Option::<T>::deserialize(d).map(Some)
+/// A PATCH field that distinguishes "not sent" from an explicit `null`.
+///
+/// Use with `#[serde(default)]`: a missing field never reaches the
+/// deserializer and stays [`Patch::Absent`], while `null` becomes
+/// [`Patch::Null`].
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub enum Patch<T> {
+    /// Field omitted: leave the current value unchanged.
+    #[default]
+    Absent,
+    /// Explicit `null`: clear the value.
+    Null,
+    /// Set to this value.
+    Value(T),
+}
+
+impl<T> Patch<T> {
+    /// The new value if this patch changes the field: `None` means "clear it".
+    /// Meaningless for [`Patch::Absent`], so callers check that first.
+    pub fn into_option(self) -> Option<T> {
+        match self {
+            Self::Absent | Self::Null => None,
+            Self::Value(v) => Some(v),
+        }
+    }
+}
+
+impl<'de, T: Deserialize<'de>> Deserialize<'de> for Patch<T> {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        Ok(Option::<T>::deserialize(d)?.map_or(Self::Null, Self::Value))
+    }
 }
 
 // ---------- responses ----------
@@ -276,7 +304,7 @@ pub fn normalize_tags(raw: Vec<String>) -> Result<Vec<String>, AppError> {
     Ok(tags)
 }
 
-/// Team identifiers come from the IdP; we only trim, dedupe and bound them.
+/// Team identifiers come from the `IdP`; we only trim, dedupe and bound them.
 pub fn normalize_teams(raw: Vec<String>) -> Result<Vec<String>, AppError> {
     let mut teams: Vec<String> = raw.into_iter().map(|t| t.trim().to_owned()).collect();
     if teams.iter().any(|t| t.is_empty() || t.len() > 100) {
@@ -321,7 +349,7 @@ mod tests {
 
     #[test]
     fn bad_tags_are_rejected() {
-        assert!(normalize_tags(vec!["".into()]).is_err());
+        assert!(normalize_tags(vec![String::new()]).is_err());
         assert!(normalize_tags(vec!["has space".into()]).is_err());
         assert!(normalize_tags(vec!["x".repeat(41)]).is_err());
         assert!(normalize_tags((0..21).map(|i| format!("t{i}")).collect()).is_err());
@@ -337,10 +365,10 @@ mod tests {
     #[test]
     fn patch_distinguishes_null_team_from_absent() {
         let absent: UpdateNote = serde_json::from_str(r#"{"title":"x"}"#).unwrap();
-        assert_eq!(absent.team, None);
+        assert_eq!(absent.team, Patch::Absent);
         let null: UpdateNote = serde_json::from_str(r#"{"team":null}"#).unwrap();
-        assert_eq!(null.team, Some(None));
+        assert_eq!(null.team, Patch::Null);
         let set: UpdateNote = serde_json::from_str(r#"{"team":"ops"}"#).unwrap();
-        assert_eq!(set.team, Some(Some("ops".into())));
+        assert_eq!(set.team, Patch::Value("ops".into()));
     }
 }

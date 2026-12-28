@@ -69,7 +69,7 @@ mod tests {
     fn principal(name: &str, teams: &[&str]) -> Principal {
         Principal {
             username: name.into(),
-            teams: teams.iter().map(|t| t.to_string()).collect(),
+            teams: teams.iter().map(ToString::to_string).collect(),
             perms: vec![],
         }
     }

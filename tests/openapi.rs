@@ -1,4 +1,4 @@
-//! Checks on the generated OpenAPI document. No database needed.
+//! Checks on the generated `OpenAPI` document. No database needed.
 //!
 //! `openapi.json` at the repo root is committed so reviewers and client
 //! generators can read the contract without running anything. These tests keep

@@ -27,7 +27,7 @@ fn main() -> Result<()> {
             "--ttl" => {
                 ttl = value("--ttl")?
                     .parse()
-                    .context("--ttl must be an integer")?
+                    .context("--ttl must be an integer")?;
             }
             "--key" => key_path = value("--key")?,
             "--iss" => iss = value("--iss")?,

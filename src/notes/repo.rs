@@ -69,7 +69,7 @@ pub async fn insert(pool: &PgPool, note: NewNote) -> sqlx::Result<NoteRow> {
         "WITH n AS (INSERT INTO notes (id, owner, team, title, body, tags) \
          VALUES ($1, $2, $3, $4, $5, $6) RETURNING ",
         columns!(),
-        and_record_revision!("'created'", "$2", "'{}'::text[]")
+        and_record_revision!("$7", "$2", "'{}'::text[]")
     ))
     .bind(Uuid::now_v7())
     .bind(note.owner)
@@ -77,6 +77,7 @@ pub async fn insert(pool: &PgPool, note: NewNote) -> sqlx::Result<NoteRow> {
     .bind(note.title)
     .bind(note.body)
     .bind(note.tags)
+    .bind(RevisionAction::Created.as_str())
     .fetch_one(pool)
     .await
 }
@@ -164,11 +165,12 @@ pub async fn soft_delete(
          WHERE id = $1 AND version = $2 AND deleted_at IS NULL \
          RETURNING ",
         columns!(),
-        and_record_revision!("'deleted'", "$3", "'{}'::text[]")
+        and_record_revision!("$4", "$3", "'{}'::text[]")
     ))
     .bind(id)
     .bind(expected_version)
     .bind(editor)
+    .bind(RevisionAction::Deleted.as_str())
     .fetch_optional(pool)
     .await
 }
@@ -179,10 +181,11 @@ pub async fn restore(pool: &PgPool, id: Uuid, editor: &str) -> sqlx::Result<Opti
          WHERE id = $1 AND deleted_at IS NOT NULL \
          RETURNING ",
         columns!(),
-        and_record_revision!("'restored'", "$2", "'{}'::text[]")
+        and_record_revision!("$3", "$2", "'{}'::text[]")
     ))
     .bind(id)
     .bind(editor)
+    .bind(RevisionAction::Restored.as_str())
     .fetch_optional(pool)
     .await
 }
@@ -235,7 +238,7 @@ pub async fn list(
 ) -> sqlx::Result<Vec<NoteRow>> {
     let mut qb: QueryBuilder<Postgres> =
         QueryBuilder::new("SELECT id, owner, team, title, left(body, ");
-    qb.push_bind(EXCERPT_CHARS as i32).push(
+    qb.push_bind(EXCERPT_CHARS).push(
         ") AS body, tags, org_visible, shared_teams, version, created_at, updated_at, deleted_at \
          FROM notes WHERE deleted_at IS NULL",
     );

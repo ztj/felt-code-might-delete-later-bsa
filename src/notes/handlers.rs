@@ -9,7 +9,7 @@ use uuid::Uuid;
 use super::{
     etag,
     model::{
-        CreateNote, ListParams, NoteResponse, NoteRow, NoteSummary, Page, SharingUpdate,
+        CreateNote, ListParams, NoteResponse, NoteRow, NoteSummary, Page, Patch, SharingUpdate,
         UpdateNote, normalize_tags, normalize_teams, validate_body, validate_owning_team,
         validate_title,
     },
@@ -187,14 +187,14 @@ pub async fn update(
     check_version(&current, expected)?;
 
     let team = match req.team {
-        None => current.team.clone(),
-        Some(new_team) => {
+        Patch::Absent => current.team.clone(),
+        change => {
             if access != Access::Owner {
                 return Err(AppError::Forbidden(
                     "only the owner can move a note between teams".into(),
                 ));
             }
-            validate_owning_team(&p, new_team)?
+            validate_owning_team(&p, change.into_option())?
         }
     };
     let change = ContentChange {
@@ -287,11 +287,11 @@ pub async fn restore(
     p: Principal,
     ApiPath(id): ApiPath<Uuid>,
 ) -> AppResult<Response> {
-    let row = repo::find(&state.pool, id)
+    let deleted = repo::find(&state.pool, id)
         .await?
         .filter(|r| r.owner == p.username)
         .ok_or(AppError::NotFound)?;
-    if row.deleted_at.is_none() {
+    if deleted.deleted_at.is_none() {
         return Err(AppError::Conflict("note is not deleted".into()));
     }
     match repo::restore(&state.pool, id, &p.username).await? {
@@ -420,7 +420,7 @@ pub(super) async fn lost_race(state: &AppState, id: Uuid) -> AppError {
     }
 }
 
-/// `If-Match` uses strong comparison and we only accept a single ETag.
+/// `If-Match` uses strong comparison and we only accept a single `ETag`.
 pub(super) fn parse_if_match(headers: &HeaderMap) -> AppResult<i64> {
     let value = headers
         .get(header::IF_MATCH)
@@ -437,7 +437,7 @@ pub(super) fn parse_if_match(headers: &HeaderMap) -> AppResult<i64> {
         })
 }
 
-/// `If-None-Match` uses weak comparison and may list several ETags or `*`.
+/// `If-None-Match` uses weak comparison and may list several `ETag`s or `*`.
 fn if_none_match_hits(value: &HeaderValue, version: i64) -> bool {
     let current = etag(version);
     value.to_str().is_ok_and(|v| {

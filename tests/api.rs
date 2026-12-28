@@ -68,17 +68,17 @@ impl TestApp {
         method: Method,
         uri: &str,
         token: Option<&str>,
-        headers: &[(header::HeaderName, &str)],
-        body: Option<Value>,
+        extra_headers: &[(header::HeaderName, &str)],
+        json_body: Option<Value>,
     ) -> Resp {
         let mut req = Request::builder().method(method).uri(uri);
         if let Some(t) = token {
             req = req.header(header::AUTHORIZATION, format!("Bearer {t}"));
         }
-        for (k, v) in headers {
+        for (k, v) in extra_headers {
             req = req.header(k, *v);
         }
-        let req = match body {
+        let req = match json_body {
             Some(b) => req
                 .header(header::CONTENT_TYPE, "application/json")
                 .body(Body::from(b.to_string())),
@@ -108,11 +108,16 @@ impl TestApp {
     }
 
     async fn create(&self, token: &str, body: Value) -> Resp {
-        let r = self
+        let res = self
             .call(Method::POST, "/v1/notes", Some(token), &[], Some(body))
             .await;
-        assert_eq!(r.status, StatusCode::CREATED, "create failed: {}", r.body);
-        r
+        assert_eq!(
+            res.status,
+            StatusCode::CREATED,
+            "create failed: {}",
+            res.body
+        );
+        res
     }
 
     async fn patch(&self, token: &str, id: &str, etag: &str, body: Value) -> Resp {
@@ -153,16 +158,16 @@ impl TestApp {
         let mut ids = Vec::new();
         let mut cursor: Option<String> = None;
         loop {
-            let mut uri = format!("/v1/notes?limit=2{query}");
-            if let Some(c) = &cursor {
-                uri.push_str(&format!("&cursor={c}"));
-            }
-            let r = self.get(token, &uri).await;
-            assert_eq!(r.status, StatusCode::OK, "{}", r.body);
-            for item in r.body["items"].as_array().unwrap() {
+            let uri = match &cursor {
+                Some(c) => format!("/v1/notes?limit=2{query}&cursor={c}"),
+                None => format!("/v1/notes?limit=2{query}"),
+            };
+            let page = self.get(token, &uri).await;
+            assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+            for item in page.body["items"].as_array().unwrap() {
                 ids.push(item["id"].as_str().unwrap().to_owned());
             }
-            match r.body["next_cursor"].as_str() {
+            match page.body["next_cursor"].as_str() {
                 Some(c) => cursor = Some(c.to_owned()),
                 None => return ids,
             }
@@ -173,8 +178,8 @@ impl TestApp {
 fn mint(sub: &str, teams: &[&str], perms: &[&str], ttl: i64) -> String {
     let identity = IdentityClaims {
         sub: sub.into(),
-        teams: teams.iter().map(|s| s.to_string()).collect(),
-        perms: perms.iter().map(|s| s.to_string()).collect(),
+        teams: teams.iter().map(ToString::to_string).collect(),
+        perms: perms.iter().map(ToString::to_string).collect(),
     };
     dev_issuer::mint(
         DEV_PRIVATE_KEY,
@@ -206,10 +211,13 @@ fn dave() -> String {
 async fn rejects_missing_and_bad_tokens(pool: PgPool) {
     let app = TestApp::new(pool);
 
-    let r = app.call(Method::GET, "/v1/notes", None, &[], None).await;
-    assert_eq!(r.status, StatusCode::UNAUTHORIZED);
-    assert_eq!(r.headers[header::WWW_AUTHENTICATE], "Bearer");
-    assert_eq!(r.headers[header::CONTENT_TYPE], "application/problem+json");
+    let missing = app.call(Method::GET, "/v1/notes", None, &[], None).await;
+    assert_eq!(missing.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(missing.headers[header::WWW_AUTHENTICATE], "Bearer");
+    assert_eq!(
+        missing.headers[header::CONTENT_TYPE],
+        "application/problem+json"
+    );
 
     let identity = IdentityClaims {
         sub: "mallory".into(),
@@ -248,9 +256,9 @@ async fn rejects_missing_and_bad_tokens(pool: PgPool) {
         .unwrap(),
     ];
     for token in bad_tokens {
-        let r = app.get(&token, "/v1/notes").await;
+        let rejected = app.get(&token, "/v1/notes").await;
         assert_eq!(
-            r.status,
+            rejected.status,
             StatusCode::UNAUTHORIZED,
             "token accepted: {token}"
         );
@@ -260,10 +268,10 @@ async fn rejects_missing_and_bad_tokens(pool: PgPool) {
 #[sqlx::test]
 async fn me_reflects_token_claims(pool: PgPool) {
     let app = TestApp::new(pool);
-    let r = app.get(&alice(), "/v1/me").await;
-    assert_eq!(r.status, StatusCode::OK);
+    let me = app.get(&alice(), "/v1/me").await;
+    assert_eq!(me.status, StatusCode::OK);
     assert_eq!(
-        r.body,
+        me.body,
         json!({"username": "alice", "teams": ["platform"], "permissions": ["notes:share"]})
     );
 }
@@ -273,21 +281,26 @@ async fn me_reflects_token_claims(pool: PgPool) {
 #[sqlx::test]
 async fn create_returns_note_with_location_and_etag(pool: PgPool) {
     let app = TestApp::new(pool);
-    let r = app
+    let created = app
         .create(
             &alice(),
             json!({"title": "  Runbook  ", "body": "steps", "tags": ["Ops", "ops", "db"], "team": "platform"}),
         )
         .await;
-    assert_eq!(r.etag(), "\"1\"");
-    assert_eq!(r.headers[header::LOCATION], format!("/v1/notes/{}", r.id()));
-    assert_eq!(r.body["title"], "Runbook");
-    assert_eq!(r.body["owner"], "alice");
-    assert_eq!(r.body["team"], "platform");
-    assert_eq!(r.body["tags"], json!(["db", "ops"]));
-    assert_eq!(r.body["access"]["level"], "owner");
+    assert_eq!(created.etag(), "\"1\"");
+    assert_eq!(
+        created.headers[header::LOCATION],
+        format!("/v1/notes/{}", created.id())
+    );
+    assert_eq!(created.body["title"], "Runbook");
+    assert_eq!(created.body["owner"], "alice");
+    assert_eq!(created.body["team"], "platform");
+    assert_eq!(created.body["tags"], json!(["db", "ops"]));
+    assert_eq!(created.body["access"]["level"], "owner");
 
-    let got = app.get(&alice(), &format!("/v1/notes/{}", r.id())).await;
+    let got = app
+        .get(&alice(), &format!("/v1/notes/{}", created.id()))
+        .await;
     assert_eq!(got.status, StatusCode::OK);
     assert_eq!(got.body["body"], "steps");
 }
@@ -303,7 +316,7 @@ async fn create_validates_input(pool: PgPool) {
         json!({"body": "no title"}),
     ];
     for body in cases {
-        let r = app
+        let rejected = app
             .call(
                 Method::POST,
                 "/v1/notes",
@@ -312,11 +325,11 @@ async fn create_validates_input(pool: PgPool) {
                 Some(body.clone()),
             )
             .await;
-        assert_eq!(r.status, StatusCode::BAD_REQUEST, "accepted {body}");
+        assert_eq!(rejected.status, StatusCode::BAD_REQUEST, "accepted {body}");
     }
 
     // Cannot create a note in a team you are not in.
-    let r = app
+    let outsider = app
         .call(
             Method::POST,
             "/v1/notes",
@@ -325,7 +338,7 @@ async fn create_validates_input(pool: PgPool) {
             Some(json!({"title": "sneaky", "team": "platform"})),
         )
         .await;
-    assert_eq!(r.status, StatusCode::FORBIDDEN);
+    assert_eq!(outsider.status, StatusCode::FORBIDDEN);
 }
 
 #[sqlx::test]
@@ -333,7 +346,7 @@ async fn conditional_get_returns_304(pool: PgPool) {
     let app = TestApp::new(pool);
     let note = app.create(&alice(), json!({"title": "cache me"})).await;
     let uri = format!("/v1/notes/{}", note.id());
-    let r = app
+    let not_modified = app
         .call(
             Method::GET,
             &uri,
@@ -342,8 +355,8 @@ async fn conditional_get_returns_304(pool: PgPool) {
             None,
         )
         .await;
-    assert_eq!(r.status, StatusCode::NOT_MODIFIED);
-    let r = app
+    assert_eq!(not_modified.status, StatusCode::NOT_MODIFIED);
+    let modified = app
         .call(
             Method::GET,
             &uri,
@@ -352,7 +365,7 @@ async fn conditional_get_returns_304(pool: PgPool) {
             None,
         )
         .await;
-    assert_eq!(r.status, StatusCode::OK);
+    assert_eq!(modified.status, StatusCode::OK);
 }
 
 // ---------- access control ----------
@@ -392,21 +405,21 @@ async fn team_members_can_edit_but_not_delete_or_move(pool: PgPool) {
         .await;
     let id = note.id();
 
-    let r = app.get(&bob(), &format!("/v1/notes/{id}")).await;
-    assert_eq!(r.status, StatusCode::OK);
-    assert_eq!(r.body["access"]["level"], "write");
-    assert_eq!(r.body["access"]["can_delete"], false);
+    let fetched = app.get(&bob(), &format!("/v1/notes/{id}")).await;
+    assert_eq!(fetched.status, StatusCode::OK);
+    assert_eq!(fetched.body["access"]["level"], "write");
+    assert_eq!(fetched.body["access"]["can_delete"], false);
 
-    let r = app
+    let edited = app
         .patch(&bob(), &id, "\"1\"", json!({"body": "bob was here"}))
         .await;
-    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
-    assert_eq!(r.etag(), "\"2\"");
+    assert_eq!(edited.status, StatusCode::OK, "{}", edited.body);
+    assert_eq!(edited.etag(), "\"2\"");
 
-    let r = app
+    let moved = app
         .patch(&bob(), &id, "\"2\"", json!({"team": "ops"}))
         .await;
-    assert_eq!(r.status, StatusCode::FORBIDDEN);
+    assert_eq!(moved.status, StatusCode::FORBIDDEN);
     assert_eq!(
         app.delete(&bob(), &id, "\"2\"").await.status,
         StatusCode::FORBIDDEN
@@ -427,24 +440,24 @@ async fn owner_can_move_note_only_to_own_teams(pool: PgPool) {
         .await;
     let id = note.id();
 
-    let r = app
+    let to_foreign_team = app
         .patch(&bob(), &id, "\"1\"", json!({"team": "research"}))
         .await;
-    assert_eq!(r.status, StatusCode::FORBIDDEN);
+    assert_eq!(to_foreign_team.status, StatusCode::FORBIDDEN);
 
-    let r = app
+    let to_ops = app
         .patch(&bob(), &id, "\"1\"", json!({"team": "ops"}))
         .await;
-    assert_eq!(r.status, StatusCode::OK);
-    assert_eq!(r.body["team"], "ops");
+    assert_eq!(to_ops.status, StatusCode::OK);
+    assert_eq!(to_ops.body["team"], "ops");
     assert_eq!(
         app.get(&carol(), &format!("/v1/notes/{id}")).await.status,
         StatusCode::OK
     );
 
-    let r = app.patch(&bob(), &id, "\"2\"", json!({"team": null})).await;
-    assert_eq!(r.status, StatusCode::OK);
-    assert_eq!(r.body["team"], Value::Null);
+    let to_private = app.patch(&bob(), &id, "\"2\"", json!({"team": null})).await;
+    assert_eq!(to_private.status, StatusCode::OK);
+    assert_eq!(to_private.body["team"], Value::Null);
     assert_eq!(
         app.get(&carol(), &format!("/v1/notes/{id}")).await.status,
         StatusCode::NOT_FOUND
@@ -459,7 +472,7 @@ async fn writes_require_matching_if_match(pool: PgPool) {
     let note = app.create(&alice(), json!({"title": "v1"})).await;
     let id = note.id();
 
-    let r = app
+    let missing_if_match = app
         .call(
             Method::PATCH,
             &format!("/v1/notes/{id}"),
@@ -468,21 +481,21 @@ async fn writes_require_matching_if_match(pool: PgPool) {
             Some(json!({"title": "v2"})),
         )
         .await;
-    assert_eq!(r.status, StatusCode::PRECONDITION_REQUIRED);
+    assert_eq!(missing_if_match.status, StatusCode::PRECONDITION_REQUIRED);
 
-    let r = app
+    let updated = app
         .patch(&alice(), &id, "\"1\"", json!({"title": "v2"}))
         .await;
-    assert_eq!(r.status, StatusCode::OK);
-    assert_eq!(r.body["version"], 2);
+    assert_eq!(updated.status, StatusCode::OK);
+    assert_eq!(updated.body["version"], 2);
 
     // A client still holding version 1 is told it is stale, and what is current.
-    let r = app
+    let stale = app
         .patch(&alice(), &id, "\"1\"", json!({"title": "stale"}))
         .await;
-    assert_eq!(r.status, StatusCode::PRECONDITION_FAILED);
-    assert_eq!(r.etag(), "\"2\"");
-    assert_eq!(r.body["current_version"], 2);
+    assert_eq!(stale.status, StatusCode::PRECONDITION_FAILED);
+    assert_eq!(stale.etag(), "\"2\"");
+    assert_eq!(stale.body["current_version"], 2);
 
     assert_eq!(
         app.delete(&alice(), &id, "\"1\"").await.status,
@@ -523,14 +536,14 @@ async fn concurrent_edits_cannot_both_win(pool: PgPool) {
             "round {round}: exactly one writer must win"
         );
     }
-    let r = app.get(&alice(), &format!("/v1/notes/{id}")).await;
-    assert_eq!(r.body["version"], 6);
+    let final_note = app.get(&alice(), &format!("/v1/notes/{id}")).await;
+    assert_eq!(final_note.body["version"], 6);
 
     // Exactly one revision per successful write: no gaps, no duplicates.
-    let r = app
+    let history = app
         .get(&alice(), &format!("/v1/notes/{id}/revisions"))
         .await;
-    assert_eq!(versions(&r.body), vec![6, 5, 4, 3, 2, 1]);
+    assert_eq!(versions(&history.body), vec![6, 5, 4, 3, 2, 1]);
 }
 
 // ---------- sharing ----------
@@ -548,7 +561,7 @@ async fn sharing_grants_read_only_access(pool: PgPool) {
     let uri = format!("/v1/notes/{id}");
     assert_eq!(app.get(&dave(), &uri).await.status, StatusCode::NOT_FOUND);
 
-    let r = app
+    let shared = app
         .share(
             &alice(),
             &id,
@@ -556,15 +569,15 @@ async fn sharing_grants_read_only_access(pool: PgPool) {
             json!({"org_wide": false, "teams": ["research"]}),
         )
         .await;
-    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(shared.status, StatusCode::OK, "{}", shared.body);
     assert_eq!(
-        r.body["sharing"],
+        shared.body["sharing"],
         json!({"org_wide": false, "teams": ["research"]})
     );
 
-    let r = app.get(&dave(), &uri).await;
-    assert_eq!(r.status, StatusCode::OK);
-    assert_eq!(r.body["access"]["level"], "read");
+    let as_dave = app.get(&dave(), &uri).await;
+    assert_eq!(as_dave.status, StatusCode::OK);
+    assert_eq!(as_dave.body["access"]["level"], "read");
     assert_eq!(
         app.patch(&dave(), &id, "\"2\"", json!({"title": "mine now"}))
             .await
@@ -574,7 +587,7 @@ async fn sharing_grants_read_only_access(pool: PgPool) {
     // Carol's team was not included.
     assert_eq!(app.get(&carol(), &uri).await.status, StatusCode::NOT_FOUND);
 
-    let r = app
+    let org_wide = app
         .share(
             &alice(),
             &id,
@@ -582,7 +595,7 @@ async fn sharing_grants_read_only_access(pool: PgPool) {
             json!({"org_wide": true, "teams": []}),
         )
         .await;
-    assert_eq!(r.status, StatusCode::OK);
+    assert_eq!(org_wide.status, StatusCode::OK);
     assert_eq!(app.get(&carol(), &uri).await.status, StatusCode::OK);
     let stranger = mint("erin", &[], &[], 300);
     assert_eq!(app.get(&stranger, &uri).await.status, StatusCode::OK);
@@ -597,30 +610,35 @@ async fn widening_visibility_requires_share_permission(pool: PgPool) {
     let id = note.id();
 
     // Bob can edit but lacks notes:share.
-    let r = app
+    let without_perm = app
         .share(&bob(), &id, "\"1\"", json!({"org_wide": true}))
         .await;
-    assert_eq!(r.status, StatusCode::FORBIDDEN);
+    assert_eq!(without_perm.status, StatusCode::FORBIDDEN);
 
     // A privileged member of the owning team can widen it.
-    let note = app
+    let team_note = app
         .create(
             &bob(),
             json!({"title": "platform notes", "team": "platform"}),
         )
         .await;
-    let r = app
-        .share(&alice(), &note.id(), "\"1\"", json!({"org_wide": true}))
+    let widened = app
+        .share(
+            &alice(),
+            &team_note.id(),
+            "\"1\"",
+            json!({"org_wide": true}),
+        )
         .await;
     assert_eq!(
-        r.status,
+        widened.status,
         StatusCode::OK,
         "alice is in platform and may share"
     );
 
-    let shared_id = note.id();
+    let shared_id = team_note.id();
     // Bob can't widen further, but can narrow what alice opened up.
-    let r = app
+    let widen_attempt = app
         .share(
             &bob(),
             &shared_id,
@@ -628,12 +646,12 @@ async fn widening_visibility_requires_share_permission(pool: PgPool) {
             json!({"org_wide": true, "teams": ["research"]}),
         )
         .await;
-    assert_eq!(r.status, StatusCode::FORBIDDEN);
-    let r = app
+    assert_eq!(widen_attempt.status, StatusCode::FORBIDDEN);
+    let narrowed = app
         .share(&bob(), &shared_id, "\"2\"", json!({"org_wide": false}))
         .await;
-    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
-    assert_eq!(r.body["sharing"]["org_wide"], false);
+    assert_eq!(narrowed.status, StatusCode::OK, "{}", narrowed.body);
+    assert_eq!(narrowed.body["sharing"]["org_wide"], false);
 }
 
 #[sqlx::test]
@@ -644,16 +662,16 @@ async fn read_only_viewers_cannot_change_sharing(pool: PgPool) {
         .await;
     // Make it org-wide via a privileged ops member.
     let ops_lead = mint("olga", &["ops"], &["notes:share"], 300);
-    let r = app
+    let widened = app
         .share(&ops_lead, &note.id(), "\"1\"", json!({"org_wide": true}))
         .await;
-    assert_eq!(r.status, StatusCode::OK);
+    assert_eq!(widened.status, StatusCode::OK);
 
     // Alice has notes:share but only read access here.
-    let r = app
+    let read_only_attempt = app
         .share(&alice(), &note.id(), "\"2\"", json!({"org_wide": false}))
         .await;
-    assert_eq!(r.status, StatusCode::FORBIDDEN);
+    assert_eq!(read_only_attempt.status, StatusCode::FORBIDDEN);
 }
 
 // ---------- delete / restore ----------
@@ -673,26 +691,26 @@ async fn soft_delete_and_restore(pool: PgPool) {
     );
     assert_eq!(app.get(&alice(), &uri).await.status, StatusCode::NOT_FOUND);
     assert_eq!(app.get(&bob(), &uri).await.status, StatusCode::NOT_FOUND);
-    assert!(app.list_all_ids(&bob(), "").await.is_empty());
+    assert_eq!(app.list_all_ids(&bob(), "").await, Vec::<String>::new());
 
     let restore = format!("{uri}/restore");
-    let r = app
+    let by_teammate = app
         .call(Method::POST, &restore, Some(&bob()), &[], None)
         .await;
     assert_eq!(
-        r.status,
+        by_teammate.status,
         StatusCode::NOT_FOUND,
         "only the owner may restore"
     );
-    let r = app
+    let restored = app
         .call(Method::POST, &restore, Some(&alice()), &[], None)
         .await;
-    assert_eq!(r.status, StatusCode::OK);
-    assert_eq!(r.body["version"], 3);
-    let r = app
+    assert_eq!(restored.status, StatusCode::OK);
+    assert_eq!(restored.body["version"], 3);
+    let restored_again = app
         .call(Method::POST, &restore, Some(&alice()), &[], None)
         .await;
-    assert_eq!(r.status, StatusCode::CONFLICT);
+    assert_eq!(restored_again.status, StatusCode::CONFLICT);
     assert_eq!(app.get(&bob(), &uri).await.status, StatusCode::OK);
 }
 
@@ -787,13 +805,13 @@ async fn keyset_pagination_is_stable_under_inserts(pool: PgPool) {
     let mut rest = Vec::new();
     let mut cursor = Some(cursor);
     while let Some(c) = cursor {
-        let r = app
+        let page = app
             .get(&alice(), &format!("/v1/notes?limit=3&cursor={c}"))
             .await;
-        for n in r.body["items"].as_array().unwrap() {
+        for n in page.body["items"].as_array().unwrap() {
             rest.push(n["id"].as_str().unwrap().to_owned());
         }
-        cursor = r.body["next_cursor"].as_str().map(str::to_owned);
+        cursor = page.body["next_cursor"].as_str().map(str::to_owned);
     }
 
     let mut seen: Vec<String> = page1.into_iter().chain(rest).collect();
@@ -873,18 +891,18 @@ async fn list_filters_by_tag_team_owner_and_search(pool: PgPool) {
         set(&[&b])
     );
 
-    let r = app.get(&bob(), "/v1/notes?bogus=1").await;
-    assert_eq!(r.status, StatusCode::BAD_REQUEST);
-    let r = app.get(&bob(), "/v1/notes").await;
-    assert!(r.body["items"][0]["excerpt"].is_string());
-    assert!(r.body["items"][0].get("body").is_none());
+    let bogus = app.get(&bob(), "/v1/notes?bogus=1").await;
+    assert_eq!(bogus.status, StatusCode::BAD_REQUEST);
+    let listing = app.get(&bob(), "/v1/notes").await;
+    assert!(listing.body["items"][0]["excerpt"].is_string());
+    assert!(listing.body["items"][0].get("body").is_none());
 }
 
 #[sqlx::test]
 async fn health_check(pool: PgPool) {
     let app = TestApp::new(pool);
-    let r = app.call(Method::GET, "/healthz", None, &[], None).await;
-    assert_eq!(r.status, StatusCode::OK);
+    let health = app.call(Method::GET, "/healthz", None, &[], None).await;
+    assert_eq!(health.status, StatusCode::OK);
 }
 
 // ---------- revision history ----------
@@ -929,7 +947,7 @@ async fn history_records_every_change_with_editor(pool: PgPool) {
         app.delete(&alice(), &id, "\"4\"").await.status,
         StatusCode::NO_CONTENT
     );
-    let r = app
+    let restored = app
         .call(
             Method::POST,
             &format!("/v1/notes/{id}/restore"),
@@ -938,11 +956,11 @@ async fn history_records_every_change_with_editor(pool: PgPool) {
             None,
         )
         .await;
-    assert_eq!(r.status, StatusCode::OK);
+    assert_eq!(restored.status, StatusCode::OK);
 
-    let r = app.get(&bob(), &format!("/v1/notes/{id}/revisions")).await;
-    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
-    let summary: Vec<(i64, String, String, Value)> = r.body["items"]
+    let history = app.get(&bob(), &format!("/v1/notes/{id}/revisions")).await;
+    assert_eq!(history.status, StatusCode::OK, "{}", history.body);
+    let summary: Vec<(i64, String, String, Value)> = history.body["items"]
         .as_array()
         .unwrap()
         .iter()
@@ -969,13 +987,13 @@ async fn history_records_every_change_with_editor(pool: PgPool) {
     );
 
     // Full snapshot of an old version.
-    let r = app
+    let snapshot = app
         .get(&alice(), &format!("/v1/notes/{id}/revisions/2"))
         .await;
-    assert_eq!(r.status, StatusCode::OK);
-    assert_eq!(r.body["body"], "bob's fix");
-    assert_eq!(r.body["title"], "Runbook");
-    assert_eq!(r.body["sharing"]["teams"], json!([]));
+    assert_eq!(snapshot.status, StatusCode::OK);
+    assert_eq!(snapshot.body["body"], "bob's fix");
+    assert_eq!(snapshot.body["title"], "Runbook");
+    assert_eq!(snapshot.body["sharing"]["teams"], json!([]));
     assert_eq!(
         app.get(&alice(), &format!("/v1/notes/{id}/revisions/99"))
             .await
@@ -1039,7 +1057,7 @@ async fn history_requires_edit_access(pool: PgPool) {
             "{uri}"
         );
     }
-    let r = app
+    let revert_attempt = app
         .call(
             Method::POST,
             &format!("/v1/notes/{id}/revisions/1/revert"),
@@ -1048,7 +1066,7 @@ async fn history_requires_edit_access(pool: PgPool) {
             None,
         )
         .await;
-    assert_eq!(r.status, StatusCode::FORBIDDEN);
+    assert_eq!(revert_attempt.status, StatusCode::FORBIDDEN);
 }
 
 #[sqlx::test]
@@ -1067,11 +1085,11 @@ async fn revert_restores_old_content_as_a_new_version(pool: PgPool) {
         .await;
 
     let revert = format!("/v1/notes/{id}/revisions/1/revert");
-    let r = app
+    let missing_if_match = app
         .call(Method::POST, &revert, Some(&bob()), &[], None)
         .await;
-    assert_eq!(r.status, StatusCode::PRECONDITION_REQUIRED);
-    let r = app
+    assert_eq!(missing_if_match.status, StatusCode::PRECONDITION_REQUIRED);
+    let stale = app
         .call(
             Method::POST,
             &revert,
@@ -1080,9 +1098,9 @@ async fn revert_restores_old_content_as_a_new_version(pool: PgPool) {
             None,
         )
         .await;
-    assert_eq!(r.status, StatusCode::PRECONDITION_FAILED);
+    assert_eq!(stale.status, StatusCode::PRECONDITION_FAILED);
 
-    let r = app
+    let reverted = app
         .call(
             Method::POST,
             &revert,
@@ -1091,21 +1109,21 @@ async fn revert_restores_old_content_as_a_new_version(pool: PgPool) {
             None,
         )
         .await;
-    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
-    assert_eq!(r.body["version"], 4);
-    assert_eq!(r.body["body"], "the good version");
-    assert_eq!(r.body["tags"], json!(["a"]));
+    assert_eq!(reverted.status, StatusCode::OK, "{}", reverted.body);
+    assert_eq!(reverted.body["version"], 4);
+    assert_eq!(reverted.body["body"], "the good version");
+    assert_eq!(reverted.body["tags"], json!(["a"]));
     // Sharing is not rolled back by a content revert.
-    assert_eq!(r.body["sharing"]["org_wide"], true);
+    assert_eq!(reverted.body["sharing"]["org_wide"], true);
 
-    let r = app
+    let latest = app
         .get(&alice(), &format!("/v1/notes/{id}/revisions?limit=1"))
         .await;
-    assert_eq!(r.body["items"][0]["action"], "reverted");
-    assert_eq!(r.body["items"][0]["editor"], "bob");
-    assert_eq!(r.body["items"][0]["changed"], json!(["body", "tags"]));
+    assert_eq!(latest.body["items"][0]["action"], "reverted");
+    assert_eq!(latest.body["items"][0]["editor"], "bob");
+    assert_eq!(latest.body["items"][0]["changed"], json!(["body", "tags"]));
 
-    let r = app
+    let unknown_revision = app
         .call(
             Method::POST,
             &format!("/v1/notes/{id}/revisions/42/revert"),
@@ -1114,7 +1132,7 @@ async fn revert_restores_old_content_as_a_new_version(pool: PgPool) {
             None,
         )
         .await;
-    assert_eq!(r.status, StatusCode::NOT_FOUND);
+    assert_eq!(unknown_revision.status, StatusCode::NOT_FOUND);
 }
 
 #[sqlx::test]
@@ -1128,7 +1146,7 @@ async fn no_op_writes_do_not_create_versions(pool: PgPool) {
         .await;
     let id = note.id();
 
-    let r = app
+    let same_content = app
         .patch(
             &alice(),
             &id,
@@ -1136,9 +1154,9 @@ async fn no_op_writes_do_not_create_versions(pool: PgPool) {
             json!({"title": " same ", "tags": ["X"]}),
         )
         .await;
-    assert_eq!(r.status, StatusCode::OK);
-    assert_eq!(r.etag(), "\"1\"");
-    let r = app
+    assert_eq!(same_content.status, StatusCode::OK);
+    assert_eq!(same_content.etag(), "\"1\"");
+    let same_sharing = app
         .share(
             &alice(),
             &id,
@@ -1146,26 +1164,26 @@ async fn no_op_writes_do_not_create_versions(pool: PgPool) {
             json!({"org_wide": false, "teams": []}),
         )
         .await;
-    assert_eq!(r.etag(), "\"1\"");
+    assert_eq!(same_sharing.etag(), "\"1\"");
 
-    let r = app
+    let history = app
         .get(&alice(), &format!("/v1/notes/{id}/revisions"))
         .await;
-    assert_eq!(versions(&r.body), vec![1]);
+    assert_eq!(versions(&history.body), vec![1]);
 }
 
 #[sqlx::test]
 async fn serves_openapi_document_and_docs_page(pool: PgPool) {
     let app = TestApp::new(pool);
-    let r = app
+    let spec = app
         .call(Method::GET, "/openapi.json", None, &[], None)
         .await;
-    assert_eq!(r.status, StatusCode::OK);
-    assert_eq!(r.headers[header::CONTENT_TYPE], "application/json");
-    assert_eq!(r.body["openapi"], "3.1.0");
-    assert!(r.body["paths"]["/v1/notes/{id}/revisions"].is_object());
+    assert_eq!(spec.status, StatusCode::OK);
+    assert_eq!(spec.headers[header::CONTENT_TYPE], "application/json");
+    assert_eq!(spec.body["openapi"], "3.1.0");
+    assert!(spec.body["paths"]["/v1/notes/{id}/revisions"].is_object());
 
-    let r = app.call(Method::GET, "/docs", None, &[], None).await;
-    assert_eq!(r.status, StatusCode::OK);
-    assert!(r.body.as_str().unwrap().contains("SwaggerUIBundle"));
+    let docs = app.call(Method::GET, "/docs", None, &[], None).await;
+    assert_eq!(docs.status, StatusCode::OK);
+    assert!(docs.body.as_str().unwrap().contains("SwaggerUIBundle"));
 }
