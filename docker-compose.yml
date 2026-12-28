@@ -1,0 +1,56 @@
+name: notes-service
+
+services:
+  db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: notes
+      POSTGRES_PASSWORD: notes
+      POSTGRES_DB: notes
+    ports:
+      - "${NOTES_DB_PORT:-5432}:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U notes -d notes"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  api:
+    build: .
+    environment:
+      DATABASE_URL: postgres://notes:notes@db:5432/notes
+      JWT_PUBLIC_KEY_PATH: /keys/jwt-dev-public.pem
+      RUST_LOG: ${RUST_LOG:-info,notes_service=debug,tower_http=info}
+    volumes:
+      # Only the PUBLIC key is given to the service. It verifies tokens; it never issues them.
+      - ./dev/keys/jwt-dev-public.pem:/keys/jwt-dev-public.pem:ro
+    ports:
+      - "${NOTES_API_PORT:-8080}:8080"
+    depends_on:
+      db:
+        condition: service_healthy
+
+  # Test runner: builds and runs `cargo test` inside the compose network so the
+  # integration tests talk to the real Postgres at db:5432. `just test` uses this.
+  test:
+    profiles: ["test"]
+    image: rust:1-slim-trixie
+    working_dir: /app
+    environment:
+      DATABASE_URL: postgres://notes:notes@db:5432/notes
+      CARGO_TERM_COLOR: always
+    volumes:
+      - .:/app
+      - cargo-registry:/usr/local/cargo/registry
+      - test-target:/app/target
+    command: ["cargo", "test", "--locked"]
+    depends_on:
+      db:
+        condition: service_healthy
+
+volumes:
+  pgdata:
+  cargo-registry:
+  test-target:
