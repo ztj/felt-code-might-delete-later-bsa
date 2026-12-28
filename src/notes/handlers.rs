@@ -287,10 +287,11 @@ pub async fn update(
     path = "/notes/{id}",
     tag = "notes",
     summary = "Delete a note",
-    description = "Soft delete, owner only. The note disappears for everyone; the owner can restore it.",
+    description = "Soft delete, owner only. The note disappears for everyone; the owner can restore it, using the returned `ETag` as `If-Match`.",
     params(("id" = Uuid, Path, description = "Note id"), ("If-Match" = String, Header, description = "The ETag you last read, e.g. \"3\"")),
     responses(
-        (status = NO_CONTENT, description = "Deleted"),
+        (status = NO_CONTENT, description = "Deleted", headers(("ETag" = String, description = "The deleted note's version, for `If-Match` on restore"))),
+        (status = BAD_REQUEST, description = "Malformed If-Match", body = Problem, content_type = "application/problem+json"),
         (status = UNAUTHORIZED, description = "Missing, invalid or expired bearer token", body = Problem, content_type = "application/problem+json"),
         (status = FORBIDDEN, description = "The caller can see the note but may not do this", body = Problem, content_type = "application/problem+json"),
         (status = NOT_FOUND, description = "No such note, or not visible to the caller", body = Problem, content_type = "application/problem+json"),
@@ -303,7 +304,7 @@ pub async fn delete(
     p: Principal,
     ApiPath(id): ApiPath<Uuid>,
     headers: HeaderMap,
-) -> AppResult<StatusCode> {
+) -> AppResult<Response> {
     let expected = parse_if_match(&headers)?;
     let current = load_visible(&state, &p, id).await?;
     if current.access_for(&p) != Access::Owner {
@@ -313,32 +314,42 @@ pub async fn delete(
     }
     check_version(&current, expected)?;
     match repo::soft_delete(&state.pool, id, expected, p.username()).await? {
-        Some(_) => Ok(StatusCode::NO_CONTENT),
+        Some(row) => {
+            Ok((StatusCode::NO_CONTENT, [(header::ETAG, etag(row.version))]).into_response())
+        }
         None => Err(lost_race(&state, id).await),
     }
 }
 
 /// Undo a soft delete. Owner only. Deleted notes are invisible to everyone
 /// else, so to them this is a 404 like any other unknown note.
+///
+/// Like every other write to an existing note it needs `If-Match`: the
+/// `ETag` from the delete, or from a 412 if that was lost.
 #[utoipa::path(
     post,
     path = "/notes/{id}/restore",
     tag = "notes",
     summary = "Restore a deleted note",
-    description = "Owner only. To anyone else a deleted note does not exist.",
-    params(("id" = Uuid, Path, description = "Note id")),
+    description = "Owner only. To anyone else a deleted note does not exist. `If-Match` is the `ETag` returned by the delete; if that was lost, any `If-Match` gets a 412 carrying the current one.",
+    params(("id" = Uuid, Path, description = "Note id"), ("If-Match" = String, Header, description = "The ETag returned by the delete, e.g. \"4\"")),
     responses(
         (status = OK, description = "Restored note", body = NoteResponse, headers(("ETag" = String, description = "The note's version as a strong ETag, e.g. \"3\""))),
+        (status = BAD_REQUEST, description = "Malformed If-Match", body = Problem, content_type = "application/problem+json"),
         (status = UNAUTHORIZED, description = "Missing, invalid or expired bearer token", body = Problem, content_type = "application/problem+json"),
         (status = NOT_FOUND, description = "No such note, or not visible to the caller", body = Problem, content_type = "application/problem+json"),
         (status = CONFLICT, description = "The note is not deleted", body = Problem, content_type = "application/problem+json"),
+        (status = PRECONDITION_FAILED, description = "Stale If-Match: the ETag header and current_version give the current version", body = Problem, content_type = "application/problem+json"),
+        (status = PRECONDITION_REQUIRED, description = "If-Match header is required", body = Problem, content_type = "application/problem+json"),
     )
 )]
 pub async fn restore(
     State(state): State<AppState>,
     p: Principal,
     ApiPath(id): ApiPath<Uuid>,
+    headers: HeaderMap,
 ) -> AppResult<Response> {
+    let expected = parse_if_match(&headers)?;
     let deleted = repo::find(&state.pool, id)
         .await?
         .filter(|r| r.owner == p.username())
@@ -346,9 +357,17 @@ pub async fn restore(
     if deleted.deleted_at.is_none() {
         return Err(AppError::Conflict("note is not deleted".into()));
     }
-    match repo::restore(&state.pool, id, p.username()).await? {
+    check_version(&deleted, expected)?;
+    match repo::restore(&state.pool, id, expected, p.username()).await? {
         Some(row) => Ok(note_response(row, &p)),
-        None => Err(AppError::Conflict("note is not deleted".into())),
+        // Someone got there first: restored it already, or deleted it again.
+        None => match repo::find(&state.pool, id).await? {
+            Some(row) if row.deleted_at.is_some() => Err(AppError::PreconditionFailed {
+                current: row.version,
+            }),
+            Some(_) => Err(AppError::Conflict("note is not deleted".into())),
+            None => Err(AppError::NotFound),
+        },
     }
 }
 
@@ -472,18 +491,21 @@ pub(super) async fn lost_race(state: &AppState, id: Uuid) -> AppError {
     }
 }
 
-/// `If-Match` uses strong comparison and we only accept a single `ETag`.
+/// The one accepted `If-Match` form, as declared in the spec.
+pub const IF_MATCH_PATTERN: &str = r#"^"[1-9][0-9]*"$"#;
+
+/// `If-Match` must be exactly one of our `ETag`s, spelled as we spell it.
+/// `*`, weak tags, lists, and other spellings of a number (`"+3"`, `"03"`)
+/// are refused, so a version has exactly one written form.
 pub(super) fn parse_if_match(headers: &HeaderMap) -> AppResult<i64> {
     let value = headers
         .get(header::IF_MATCH)
         .ok_or(AppError::PreconditionRequired)?;
-    value
-        .to_str()
-        .ok()
-        .map(str::trim)
-        .and_then(|v| v.strip_prefix('"'))
+    let raw = value.to_str().ok().map(str::trim);
+    raw.and_then(|v| v.strip_prefix('"'))
         .and_then(|v| v.strip_suffix('"'))
-        .and_then(|v| v.parse().ok())
+        .and_then(|v| v.parse::<i64>().ok())
+        .filter(|v| *v >= 1 && raw == Some(etag(*v).as_str()))
         .ok_or_else(|| {
             AppError::BadRequest(r#"If-Match must be a single strong ETag such as "3""#.into())
         })
@@ -588,8 +610,28 @@ mod properties {
 
     proptest! {
         #[test]
-        fn if_match_accepts_every_strong_etag(version in any::<i64>()) {
+        fn if_match_accepts_every_strong_etag(version in 1..=i64::MAX) {
             prop_assert_eq!(parse_if_match(&if_match(&etag(version))).unwrap(), version);
+        }
+
+        /// Exactly one spelling per version: `"` + digits without a leading
+        /// zero + `"`, within i64. Restated here without the parser.
+        #[test]
+        fn if_match_accepts_only_the_canonical_spelling(
+            value in prop_oneof![
+                r#""[+-]?0{0,2}[0-9]{1,20}""#,
+                r#"(W/)?"[0-9]{1,3}"(, "[0-9]")?"#,
+                "[ -~]{0,12}",
+            ],
+        ) {
+            let inner = value.strip_prefix('"').and_then(|v| v.strip_suffix('"'));
+            let canonical = inner.is_some_and(|d| {
+                !d.is_empty()
+                    && d.bytes().all(|b| b.is_ascii_digit())
+                    && !d.starts_with('0')
+                    && d.parse::<i64>().is_ok()
+            });
+            prop_assert_eq!(parse_if_match(&if_match(&value)).is_ok(), canonical, "{}", value);
         }
 
         /// Any header a client can send (visible ASCII) parses or is rejected; never panics.

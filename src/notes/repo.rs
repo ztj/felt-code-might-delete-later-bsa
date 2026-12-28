@@ -175,15 +175,21 @@ pub async fn soft_delete(
     .await
 }
 
-pub async fn restore(pool: &PgPool, id: Uuid, editor: &str) -> sqlx::Result<Option<NoteRow>> {
+pub async fn restore(
+    pool: &PgPool,
+    id: Uuid,
+    expected_version: i64,
+    editor: &str,
+) -> sqlx::Result<Option<NoteRow>> {
     sqlx::query_as(concat!(
         "WITH n AS (UPDATE notes SET deleted_at = NULL, version = version + 1, updated_at = now() \
-         WHERE id = $1 AND deleted_at IS NOT NULL \
+         WHERE id = $1 AND version = $2 AND deleted_at IS NOT NULL \
          RETURNING ",
         columns!(),
-        and_record_revision!("$3", "$2", "'{}'::text[]")
+        and_record_revision!("$4", "$3", "'{}'::text[]")
     ))
     .bind(id)
+    .bind(expected_version)
     .bind(editor)
     .bind(RevisionAction::Restored.as_str())
     .fetch_optional(pool)

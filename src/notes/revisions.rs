@@ -186,10 +186,11 @@ pub async fn get(
     path = "/notes/{id}/revisions/{version}/revert",
     tag = "revisions",
     summary = "Revert to a revision",
-    description = "Restores that version's title, body and tags as a new version. Team and sharing are not changed.",
+    description = "Restores that version's title, body and tags as a new version. Team and sharing are not changed. If the note already has that content, nothing is written and the note is returned at its current version.",
     params(("id" = Uuid, Path, description = "Note id"), ("version" = i64, Path, description = "Revision (note version) number"), ("If-Match" = String, Header, description = "The ETag you last read, e.g. \"3\"")),
     responses(
         (status = OK, description = "Note after the revert", body = NoteResponse, headers(("ETag" = String, description = "The note's version as a strong ETag, e.g. \"3\""))),
+        (status = BAD_REQUEST, description = "Malformed If-Match", body = Problem, content_type = "application/problem+json"),
         (status = UNAUTHORIZED, description = "Missing, invalid or expired bearer token", body = Problem, content_type = "application/problem+json"),
         (status = FORBIDDEN, description = "The caller can see the note but may not do this", body = Problem, content_type = "application/problem+json"),
         (status = NOT_FOUND, description = "No such note, or not visible to the caller", body = Problem, content_type = "application/problem+json"),

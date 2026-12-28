@@ -80,14 +80,25 @@ fn authenticated_operations_document_401_and_writes_document_if_match() {
             let takes_if_match = op["parameters"]
                 .as_array()
                 .is_some_and(|ps| ps.iter().any(|p| p["name"] == "If-Match"));
-            let is_existing_note_write =
-                matches!(method.as_str(), "patch" | "put" | "delete") || path.ends_with("/revert");
+            // Every write to an existing note, restore included: no exceptions.
+            let is_existing_note_write = matches!(method.as_str(), "patch" | "put" | "delete")
+                || (method == "post" && path.starts_with("/v1/notes/{id}"));
             assert_eq!(takes_if_match, is_existing_note_write, "{name}");
             if is_existing_note_write {
-                for code in ["412", "428"] {
+                // 400: a malformed If-Match.
+                for code in ["400", "412", "428"] {
                     assert!(op["responses"].get(code).is_some(), "{name} lacks {code}");
                 }
+                assert!(
+                    op["responses"]["412"]["headers"].get("ETag").is_some(),
+                    "{name}: 412 must document the ETag to retry with"
+                );
             }
+            assert!(op["responses"].get("500").is_some(), "{name} lacks 500");
+            assert_eq!(
+                op["responses"]["401"]["headers"]["WWW-Authenticate"]["schema"]["type"], "string",
+                "{name}"
+            );
         }
     }
 }

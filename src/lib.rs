@@ -2,6 +2,7 @@ pub mod auth;
 pub mod config;
 pub mod error;
 mod notes;
+mod spec;
 
 use std::sync::Arc;
 
@@ -24,6 +25,7 @@ use utoipa_axum::{router::OpenApiRouter, routes};
 use crate::{
     auth::{JwtVerifier, Principal},
     error::Problem,
+    spec::Facts,
 };
 
 pub static MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!("./migrations");
@@ -89,10 +91,18 @@ fn api_router() -> OpenApiRouter<AppState> {
         )
 }
 
+/// The router with its finished `OpenAPI` document. [`Facts`] runs here, not
+/// as an `#[openapi(modifiers)]`, because those run before routes are added.
+fn router_and_spec() -> (Router<AppState>, utoipa::openapi::OpenApi) {
+    let (router, mut spec) = api_router().split_for_parts();
+    Facts.modify(&mut spec);
+    (router, spec)
+}
+
 /// The `OpenAPI` document for exactly the routes [`build_app`] serves.
 #[must_use]
 pub fn openapi() -> utoipa::openapi::OpenApi {
-    api_router().into_openapi()
+    router_and_spec().1
 }
 
 /// The complete HTTP service: API routes, `/openapi.json`, `/docs`, and middleware.
@@ -102,7 +112,7 @@ pub fn openapi() -> utoipa::openapi::OpenApi {
 /// Only if the generated `OpenAPI` document cannot be serialized to JSON, which
 /// would be a bug in the annotations caught by the test suite.
 pub fn build_app(state: AppState) -> Router {
-    let (router, spec) = api_router().split_for_parts();
+    let (router, spec) = router_and_spec();
     let spec_json = spec.to_pretty_json().expect("OpenAPI document serializes");
 
     router

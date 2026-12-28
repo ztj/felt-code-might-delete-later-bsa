@@ -671,6 +671,35 @@ async fn writes_require_matching_if_match(pool: PgPool) {
 }
 
 #[sqlx::test]
+async fn if_match_has_exactly_one_spelling(pool: PgPool) {
+    let app = TestApp::new(pool);
+    let note = app.create(&alice(), json!({"title": "v1"})).await;
+    for spelling in [
+        "\"+1\"",
+        "\"01\"",
+        "\"0\"",
+        "\"-1\"",
+        "*",
+        "W/\"1\"",
+        "\"1\", \"2\"",
+        "1",
+    ] {
+        let rejected = app
+            .patch(&alice(), &note.id(), spelling, json!({"title": "v2"}))
+            .await;
+        assert_eq!(
+            rejected.status,
+            StatusCode::BAD_REQUEST,
+            "accepted If-Match: {spelling}"
+        );
+    }
+    let accepted = app
+        .patch(&alice(), &note.id(), "\"1\"", json!({"title": "v2"}))
+        .await;
+    assert_eq!(accepted.status, StatusCode::OK);
+}
+
+#[sqlx::test]
 async fn concurrent_edits_cannot_both_win(pool: PgPool) {
     let app = TestApp::new(pool);
     let note = app
@@ -848,30 +877,60 @@ async fn soft_delete_and_restore(pool: PgPool) {
     let id = note.id();
     let uri = format!("/v1/notes/{id}");
 
+    let deleted = app.delete(&alice(), &id, "\"1\"").await;
+    assert_eq!(deleted.status, StatusCode::NO_CONTENT);
     assert_eq!(
-        app.delete(&alice(), &id, "\"1\"").await.status,
-        StatusCode::NO_CONTENT
+        deleted.etag(),
+        "\"2\"",
+        "delete returns the ETag to restore with"
     );
     assert_eq!(app.get(&alice(), &uri).await.status, StatusCode::NOT_FOUND);
     assert_eq!(app.get(&bob(), &uri).await.status, StatusCode::NOT_FOUND);
     assert_eq!(app.list_all_ids(&bob(), "").await, Vec::<String>::new());
 
     let restore = format!("{uri}/restore");
+    let current = [(header::IF_MATCH, "\"2\"")];
     let by_teammate = app
-        .call(Method::POST, &restore, Some(&bob()), &[], None)
+        .call(Method::POST, &restore, Some(&bob()), &current, None)
         .await;
     assert_eq!(
         by_teammate.status,
         StatusCode::NOT_FOUND,
         "only the owner may restore"
     );
-    let restored = app
+
+    // Restore is a write like any other: If-Match is required and checked.
+    let unconditional = app
         .call(Method::POST, &restore, Some(&alice()), &[], None)
+        .await;
+    assert_eq!(unconditional.status, StatusCode::PRECONDITION_REQUIRED);
+    // A lost ETag is recovered from the 412, as for every write.
+    let stale = app
+        .call(
+            Method::POST,
+            &restore,
+            Some(&alice()),
+            &[(header::IF_MATCH, "\"1\"")],
+            None,
+        )
+        .await;
+    assert_eq!(stale.status, StatusCode::PRECONDITION_FAILED);
+    assert_eq!(stale.etag(), "\"2\"");
+    assert_eq!(stale.body["current_version"], 2);
+
+    let restored = app
+        .call(Method::POST, &restore, Some(&alice()), &current, None)
         .await;
     assert_eq!(restored.status, StatusCode::OK);
     assert_eq!(restored.body["version"], 3);
     let restored_again = app
-        .call(Method::POST, &restore, Some(&alice()), &[], None)
+        .call(
+            Method::POST,
+            &restore,
+            Some(&alice()),
+            &[(header::IF_MATCH, "\"3\"")],
+            None,
+        )
         .await;
     assert_eq!(restored_again.status, StatusCode::CONFLICT);
     assert_eq!(app.get(&bob(), &uri).await.status, StatusCode::OK);
@@ -1115,7 +1174,7 @@ async fn history_records_every_change_with_editor(pool: PgPool) {
             Method::POST,
             &format!("/v1/notes/{id}/restore"),
             Some(&alice()),
-            &[],
+            &[(header::IF_MATCH, "\"5\"")],
             None,
         )
         .await;

@@ -20,7 +20,7 @@ use std::{collections::BTreeSet, sync::Arc};
 use axum::{
     Router,
     body::Body,
-    http::{Method, Request, StatusCode, header},
+    http::{HeaderMap, Method, Request, StatusCode, header},
 };
 use http_body_util::BodyExt;
 use notes_service::{
@@ -153,6 +153,7 @@ struct Restore {
     /// Act as the note's owner instead of `user`, so many operations succeed.
     as_owner: bool,
     note: Index,
+    etag: ETag,
 }
 
 #[derive(Debug, Clone)]
@@ -227,8 +228,8 @@ fn op() -> impl Strategy<Value = Op> {
             }),
         1 => (actor(), any::<Index>(), etag())
             .prop_map(|((user, as_owner), note, etag)| Op::Delete(Delete { user, as_owner, note, etag })),
-        1 => (actor(), any::<Index>())
-            .prop_map(|((user, as_owner), note)| Op::Restore(Restore { user, as_owner, note })),
+        1 => (actor(), any::<Index>(), etag())
+            .prop_map(|((user, as_owner), note, etag)| Op::Restore(Restore { user, as_owner, note, etag })),
         2 => (actor(), any::<Index>(), 0i64..6, etag())
             .prop_map(|((user, as_owner), note, version, etag)| {
                 Op::Revert(Revert { user, as_owner, note, version, etag })
@@ -268,7 +269,7 @@ impl ModelNote {
     fn etag_header(&self, etag: ETag) -> Option<String> {
         match etag {
             ETag::Current => Some(format!("\"{}\"", self.version)),
-            ETag::Stale => Some(format!("\"{}\"", self.version - 1)),
+            ETag::Stale => Some(format!("\"{}\"", self.version + 1)),
             ETag::Missing => None,
         }
     }
@@ -335,6 +336,18 @@ impl Ctx<'_> {
         if_match: Option<String>,
         json_body: Option<Value>,
     ) -> (StatusCode, Value) {
+        let (status, _, value) = self.send_full(method, uri, user, if_match, json_body).await;
+        (status, value)
+    }
+
+    async fn send_full(
+        &self,
+        method: Method,
+        uri: &str,
+        user: usize,
+        if_match: Option<String>,
+        json_body: Option<Value>,
+    ) -> (StatusCode, HeaderMap, Value) {
         let mut req = Request::builder().method(method).uri(uri).header(
             header::AUTHORIZATION,
             format!("Bearer {}", self.tokens[user]),
@@ -351,13 +364,22 @@ impl Ctx<'_> {
         .unwrap();
         let res = self.router.clone().oneshot(req).await.unwrap();
         let status = res.status();
+        let headers = res.headers().clone();
         let bytes = res.into_body().collect().await.unwrap().to_bytes();
         let value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
         assert!(
             !status.is_server_error(),
             "server error {status} for {uri}: {value}"
         );
-        (status, value)
+        // A returned note's ETag is its version.
+        if status.is_success() && value.get("owner").is_some() {
+            assert_eq!(
+                headers[header::ETAG],
+                format!("\"{}\"", value["version"]).as_str(),
+                "{uri}"
+            );
+        }
+        (status, headers, value)
     }
 }
 
@@ -623,8 +645,8 @@ async fn apply_delete(ctx: &Ctx<'_>, notes: &mut [ModelNote], op: &Delete, conte
         StatusCode::NO_CONTENT
     };
     let uri = format!("/v1/notes/{}", current.id);
-    let (status, resp) = ctx
-        .send(
+    let (status, headers, resp) = ctx
+        .send_full(
             Method::DELETE,
             &uri,
             *user,
@@ -637,6 +659,12 @@ async fn apply_delete(ctx: &Ctx<'_>, notes: &mut [ModelNote], op: &Delete, conte
         let note = &mut notes[n];
         note.deleted = true;
         note.bump();
+        // The ETag to restore with.
+        assert_eq!(
+            headers[header::ETAG],
+            note.etag_header(ETag::Current).unwrap().as_str(),
+            "{context}"
+        );
     }
 }
 
@@ -645,6 +673,7 @@ async fn apply_restore(ctx: &Ctx<'_>, notes: &mut [ModelNote], op: &Restore, con
         user: chosen,
         as_owner,
         note: pick,
+        etag,
     } = op;
     if notes.is_empty() {
         return;
@@ -652,15 +681,21 @@ async fn apply_restore(ctx: &Ctx<'_>, notes: &mut [ModelNote], op: &Restore, con
     let n = pick.index(notes.len());
     let user = &if *as_owner { notes[n].owner } else { *chosen };
     let current = &notes[n];
-    let expected = if current.owner != *user {
+    let expected = if *etag == ETag::Missing {
+        StatusCode::PRECONDITION_REQUIRED
+    } else if current.owner != *user {
         StatusCode::NOT_FOUND
     } else if !current.deleted {
         StatusCode::CONFLICT
+    } else if *etag == ETag::Stale {
+        StatusCode::PRECONDITION_FAILED
     } else {
         StatusCode::OK
     };
     let uri = format!("/v1/notes/{}/restore", current.id);
-    let (status, resp) = ctx.send(Method::POST, &uri, *user, None, None).await;
+    let (status, resp) = ctx
+        .send(Method::POST, &uri, *user, current.etag_header(*etag), None)
+        .await;
     assert_eq!(status, expected, "{context}: {resp}");
     if status == StatusCode::OK {
         let note = &mut notes[n];

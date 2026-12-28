@@ -63,6 +63,24 @@
           },
           "401": {
             "description": "Missing, invalid or expired bearer token",
+            "headers": {
+              "WWW-Authenticate": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "Always `Bearer`"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Unexpected server error",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -124,7 +142,9 @@
             "schema": {
               "type": "integer",
               "format": "int32",
-              "minimum": 0
+              "default": 20,
+              "maximum": 100,
+              "minimum": 1
             }
           },
           {
@@ -160,6 +180,24 @@
           },
           "401": {
             "description": "Missing, invalid or expired bearer token",
+            "headers": {
+              "WWW-Authenticate": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "Always `Bearer`"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Unexpected server error",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -218,6 +256,14 @@
           },
           "401": {
             "description": "Missing, invalid or expired bearer token",
+            "headers": {
+              "WWW-Authenticate": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "Always `Bearer`"
+              }
+            },
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -228,6 +274,16 @@
           },
           "403": {
             "description": "Not a member of the requested team",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Unexpected server error",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -291,10 +347,26 @@
             }
           },
           "304": {
-            "description": "Unchanged since the given ETag"
+            "description": "Unchanged since the given ETag",
+            "headers": {
+              "ETag": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "The note's current version, unchanged"
+              }
+            }
           },
           "401": {
             "description": "Missing, invalid or expired bearer token",
+            "headers": {
+              "WWW-Authenticate": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "Always `Bearer`"
+              }
+            },
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -312,6 +384,16 @@
                 }
               }
             }
+          },
+          "500": {
+            "description": "Unexpected server error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
           }
         }
       },
@@ -320,7 +402,7 @@
           "notes"
         ],
         "summary": "Delete a note",
-        "description": "Soft delete, owner only. The note disappears for everyone; the owner can restore it.",
+        "description": "Soft delete, owner only. The note disappears for everyone; the owner can restore it, using the returned `ETag` as `If-Match`.",
         "operationId": "delete",
         "parameters": [
           {
@@ -339,16 +421,46 @@
             "description": "The ETag you last read, e.g. \"3\"",
             "required": true,
             "schema": {
-              "type": "string"
+              "type": "string",
+              "examples": [
+                "\"3\""
+              ],
+              "pattern": "^\"[1-9][0-9]*\"$"
             }
           }
         ],
         "responses": {
           "204": {
-            "description": "Deleted"
+            "description": "Deleted",
+            "headers": {
+              "ETag": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "The deleted note's version, for `If-Match` on restore"
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed If-Match",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
           },
           "401": {
             "description": "Missing, invalid or expired bearer token",
+            "headers": {
+              "WWW-Authenticate": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "Always `Bearer`"
+              }
+            },
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -379,6 +491,14 @@
           },
           "412": {
             "description": "Stale If-Match: the ETag header and current_version give the current version",
+            "headers": {
+              "ETag": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "The note's current version, to retry with"
+              }
+            },
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -389,6 +509,16 @@
           },
           "428": {
             "description": "If-Match header is required",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Unexpected server error",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -423,7 +553,11 @@
             "description": "The ETag you last read, e.g. \"3\"",
             "required": true,
             "schema": {
-              "type": "string"
+              "type": "string",
+              "examples": [
+                "\"3\""
+              ],
+              "pattern": "^\"[1-9][0-9]*\"$"
             }
           }
         ],
@@ -468,6 +602,14 @@
           },
           "401": {
             "description": "Missing, invalid or expired bearer token",
+            "headers": {
+              "WWW-Authenticate": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "Always `Bearer`"
+              }
+            },
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -498,6 +640,14 @@
           },
           "412": {
             "description": "Stale If-Match: the ETag header and current_version give the current version",
+            "headers": {
+              "ETag": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "The note's current version, to retry with"
+              }
+            },
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -515,6 +665,16 @@
                 }
               }
             }
+          },
+          "500": {
+            "description": "Unexpected server error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
           }
         }
       }
@@ -525,7 +685,7 @@
           "notes"
         ],
         "summary": "Restore a deleted note",
-        "description": "Owner only. To anyone else a deleted note does not exist.",
+        "description": "Owner only. To anyone else a deleted note does not exist. `If-Match` is the `ETag` returned by the delete; if that was lost, any `If-Match` gets a 412 carrying the current one.",
         "operationId": "restore",
         "parameters": [
           {
@@ -536,6 +696,19 @@
             "schema": {
               "type": "string",
               "format": "uuid"
+            }
+          },
+          {
+            "name": "If-Match",
+            "in": "header",
+            "description": "The ETag returned by the delete, e.g. \"4\"",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "examples": [
+                "\"3\""
+              ],
+              "pattern": "^\"[1-9][0-9]*\"$"
             }
           }
         ],
@@ -558,8 +731,26 @@
               }
             }
           },
+          "400": {
+            "description": "Malformed If-Match",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
           "401": {
             "description": "Missing, invalid or expired bearer token",
+            "headers": {
+              "WWW-Authenticate": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "Always `Bearer`"
+              }
+            },
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -580,6 +771,44 @@
           },
           "409": {
             "description": "The note is not deleted",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "412": {
+            "description": "Stale If-Match: the ETag header and current_version give the current version",
+            "headers": {
+              "ETag": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "The note's current version, to retry with"
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "428": {
+            "description": "If-Match header is required",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Unexpected server error",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -617,7 +846,9 @@
             "schema": {
               "type": "integer",
               "format": "int32",
-              "minimum": 0
+              "default": 20,
+              "maximum": 100,
+              "minimum": 1
             }
           },
           {
@@ -652,6 +883,14 @@
           },
           "401": {
             "description": "Missing, invalid or expired bearer token",
+            "headers": {
+              "WWW-Authenticate": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "Always `Bearer`"
+              }
+            },
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -672,6 +911,16 @@
           },
           "404": {
             "description": "No such note, or not visible to the caller",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Unexpected server error",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -709,7 +958,8 @@
             "required": true,
             "schema": {
               "type": "integer",
-              "format": "int64"
+              "format": "int64",
+              "minimum": 1
             }
           }
         ],
@@ -726,6 +976,14 @@
           },
           "401": {
             "description": "Missing, invalid or expired bearer token",
+            "headers": {
+              "WWW-Authenticate": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "Always `Bearer`"
+              }
+            },
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -753,6 +1011,16 @@
                 }
               }
             }
+          },
+          "500": {
+            "description": "Unexpected server error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
           }
         }
       }
@@ -763,7 +1031,7 @@
           "revisions"
         ],
         "summary": "Revert to a revision",
-        "description": "Restores that version's title, body and tags as a new version. Team and sharing are not changed.",
+        "description": "Restores that version's title, body and tags as a new version. Team and sharing are not changed. If the note already has that content, nothing is written and the note is returned at its current version.",
         "operationId": "revert",
         "parameters": [
           {
@@ -783,7 +1051,8 @@
             "required": true,
             "schema": {
               "type": "integer",
-              "format": "int64"
+              "format": "int64",
+              "minimum": 1
             }
           },
           {
@@ -792,7 +1061,11 @@
             "description": "The ETag you last read, e.g. \"3\"",
             "required": true,
             "schema": {
-              "type": "string"
+              "type": "string",
+              "examples": [
+                "\"3\""
+              ],
+              "pattern": "^\"[1-9][0-9]*\"$"
             }
           }
         ],
@@ -815,8 +1088,26 @@
               }
             }
           },
+          "400": {
+            "description": "Malformed If-Match",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
           "401": {
             "description": "Missing, invalid or expired bearer token",
+            "headers": {
+              "WWW-Authenticate": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "Always `Bearer`"
+              }
+            },
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -847,6 +1138,14 @@
           },
           "412": {
             "description": "Stale If-Match: the ETag header and current_version give the current version",
+            "headers": {
+              "ETag": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "The note's current version, to retry with"
+              }
+            },
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -857,6 +1156,16 @@
           },
           "428": {
             "description": "If-Match header is required",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Unexpected server error",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -893,7 +1202,11 @@
             "description": "The ETag you last read, e.g. \"3\"",
             "required": true,
             "schema": {
-              "type": "string"
+              "type": "string",
+              "examples": [
+                "\"3\""
+              ],
+              "pattern": "^\"[1-9][0-9]*\"$"
             }
           }
         ],
@@ -938,6 +1251,14 @@
           },
           "401": {
             "description": "Missing, invalid or expired bearer token",
+            "headers": {
+              "WWW-Authenticate": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "Always `Bearer`"
+              }
+            },
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -968,6 +1289,14 @@
           },
           "412": {
             "description": "Stale If-Match: the ETag header and current_version give the current version",
+            "headers": {
+              "ETag": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "The note's current version, to retry with"
+              }
+            },
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -978,6 +1307,16 @@
           },
           "428": {
             "description": "If-Match header is required",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Unexpected server error",
             "content": {
               "application/problem+json": {
                 "schema": {
