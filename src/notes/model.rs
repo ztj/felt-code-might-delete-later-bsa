@@ -3,12 +3,13 @@
 
 use serde::{Deserialize, Deserializer, Serialize};
 use time::OffsetDateTime;
+use unicode_normalization::UnicodeNormalization;
 use utoipa::{IntoParams, ToSchema};
 use uuid::Uuid;
 
 use super::policy::{self, Access, NoteAcl};
 use crate::{
-    auth::{Principal, check_identifier},
+    auth::{Principal, canonical_identifier, check_identifier},
     error::AppError,
 };
 
@@ -280,7 +281,7 @@ impl ListParams {
     pub fn normalize(self) -> Result<Self, AppError> {
         let identifier = |what: &str, raw: Option<String>| {
             raw.map(|v| {
-                let v = v.trim().to_owned();
+                let v = canonical_identifier(&v);
                 check_identifier(what, &v).map_err(AppError::BadRequest)?;
                 Ok::<_, AppError>(v)
             })
@@ -320,9 +321,10 @@ pub fn validate_body(body: String) -> Result<String, AppError> {
     Ok(body)
 }
 
-/// A tag is a case-insensitive label: trimmed and lowercased.
+/// A tag is a case-insensitive label: trimmed, lowercased and in NFC.
 pub fn normalize_tag(raw: &str) -> Result<String, AppError> {
-    let tag = raw.trim().to_lowercase();
+    // NFC last: lowercasing can, rarely, leave a string un-normalized.
+    let tag: String = raw.trim().to_lowercase().nfc().collect();
     let valid_chars = tag
         .chars()
         .all(|c| c.is_alphanumeric() || matches!(c, '-' | '_' | '.' | '/'));
@@ -351,9 +353,9 @@ pub fn normalize_tags(raw: &[String]) -> Result<Vec<String>, AppError> {
 }
 
 /// Share targets: team identifiers as the `IdP` issues them (see
-/// [`check_identifier`]), trimmed, deduplicated and sorted.
-pub fn normalize_teams(raw: Vec<String>) -> Result<Vec<String>, AppError> {
-    let mut teams: Vec<String> = raw.into_iter().map(|t| t.trim().to_owned()).collect();
+/// [`check_identifier`]), in canonical form, deduplicated and sorted.
+pub fn normalize_teams(raw: &[String]) -> Result<Vec<String>, AppError> {
+    let mut teams: Vec<String> = raw.iter().map(|t| canonical_identifier(t)).collect();
     for team in &teams {
         check_identifier("team names", team).map_err(AppError::BadRequest)?;
     }
@@ -372,7 +374,7 @@ pub fn validate_owning_team(
     p: &Principal,
     team: Option<String>,
 ) -> Result<Option<String>, AppError> {
-    let Some(team) = team.map(|t| t.trim().to_owned()) else {
+    let Some(team) = team.map(|t| canonical_identifier(&t)) else {
         return Ok(None);
     };
     check_identifier("team", &team).map_err(AppError::BadRequest)?;
@@ -439,6 +441,7 @@ mod properties {
                 prop_assert!(tags.windows(2).all(|w| w[0] < w[1]), "sorted and unique");
                 for tag in &tags {
                     prop_assert_eq!(tag, &tag.trim().to_lowercase());
+                    prop_assert!(unicode_normalization::is_nfc(tag));
                     prop_assert!((1..=MAX_TAG_CHARS).contains(&tag.chars().count()));
                 }
                 prop_assert_eq!(normalize_tags(&tags).unwrap(), tags);

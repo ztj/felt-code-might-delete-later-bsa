@@ -389,7 +389,7 @@ pub async fn update_sharing(
             "you have read-only access to this note".into(),
         ));
     }
-    let teams = normalize_teams(req.teams)?;
+    let teams = normalize_teams(&req.teams)?;
     let narrowing = is_narrowing(
         current.org_visible,
         &current.shared_teams,

@@ -282,7 +282,9 @@ async fn malformed_identity_claims_are_rejected(pool: PgPool) {
     let too_long = "x".repeat(101);
     let many_teams: Vec<String> = (0..101).map(|i| format!("team{i}")).collect();
     let many: Vec<&str> = many_teams.iter().map(String::as_str).collect();
-    let cases: [(&str, &[&str], &[&str]); 11] = [
+    let cases: [(&str, &[&str], &[&str]); 13] = [
+        ("cafe\u{301}", &["platform"], &[]),
+        ("alice", &["\u{212b}ngstr\u{f6}m"], &[]),
         ("", &["platform"], &[]),
         (" alice", &["platform"], &[]),
         ("alice\n", &["platform"], &[]),
@@ -426,6 +428,15 @@ async fn request_identifiers_follow_the_claim_rules(pool: PgPool) {
         let found = app.list_all_ids(&alice(), &format!("&{query}")).await;
         assert_eq!(found, [note.id()], "?{query}");
     }
+
+    // A decomposed spelling of a team the caller is in is that team.
+    let erin = mint("erin", &["caf\u{e9}"], &[], 300);
+    let decomposed = app
+        .create(&erin, json!({"title": "t", "team": "cafe\u{301}"}))
+        .await;
+    assert_eq!(decomposed.body["team"], "caf\u{e9}");
+    let found = app.list_all_ids(&erin, "&team=cafe%CC%81").await;
+    assert_eq!(found, [decomposed.id()]);
 }
 
 // ---------- create / read ----------

@@ -7,6 +7,7 @@ use notes_service::{
     config::{DEFAULT_AUDIENCE, DEFAULT_ISSUER},
 };
 use proptest::{prelude::*, sample::Index};
+use unicode_normalization::UnicodeNormalization;
 
 const DEV_PRIVATE_KEY: &[u8] = include_bytes!("../dev/keys/jwt-dev-private.pem");
 const DEV_PUBLIC_KEY: &[u8] = include_bytes!("../dev/keys/jwt-dev-public.pem");
@@ -37,6 +38,8 @@ fn anything() -> impl Strategy<Value = String> {
         1 => "[ \t\n]?[a-z]{0,4}[\u{0}-\u{1f}\u{7f}-\u{9f} ]?[a-z]{0,4}[ \t\n]?",
         1 => Just(String::new()),
         1 => (MAX_IDENTIFIER_CHARS - 1..=MAX_IDENTIFIER_CHARS + 1).prop_map(|n| "é".repeat(n)),
+        // Canonically equivalent spellings: precomposed (NFC) and not.
+        1 => "[a-z]{0,3}(\u{e9}|e\u{301}|\u{c5}|\u{212b}|a\u{30a})[a-z]{0,3}",
     ]
 }
 
@@ -46,6 +49,7 @@ fn well_formed(s: &str) -> bool {
         && !s.starts_with(char::is_whitespace)
         && !s.ends_with(char::is_whitespace)
         && !s.chars().any(char::is_control)
+        && s.nfc().eq(s.chars())
 }
 
 fn canonical(entries: &[String]) -> Vec<String> {

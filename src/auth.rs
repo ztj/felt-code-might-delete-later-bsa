@@ -12,6 +12,7 @@
 use axum::{extract::FromRequestParts, http::request::Parts};
 use jsonwebtoken::{Algorithm, DecodingKey, Validation, decode};
 use serde::{Deserialize, Serialize};
+use unicode_normalization::{UnicodeNormalization, is_nfc};
 
 use crate::{AppState, error::AppError};
 
@@ -28,7 +29,12 @@ pub const MAX_CLAIM_ENTRIES: usize = 100;
 /// permission name. These are compared and stored exactly, so anything that
 /// could make two spellings of one name, or smuggle in invisible state, is
 /// refused: 1-[`MAX_IDENTIFIER_CHARS`] characters, no leading or trailing
-/// whitespace, no control characters.
+/// whitespace, no control characters, and in Unicode Normalization Form C
+/// (so `café` has one encoding, not a precomposed and a decomposed one).
+///
+/// Token claims must already satisfy this: silently normalizing them could
+/// merge two subjects the identity provider keeps apart. Values from request
+/// bodies and queries go through [`canonical_identifier`] first.
 ///
 /// # Errors
 ///
@@ -43,9 +49,18 @@ pub fn check_identifier(what: &str, value: &str) -> Result<(), String> {
         Err(format!("{what} must not start or end with whitespace"))
     } else if value.chars().any(char::is_control) {
         Err(format!("{what} must not contain control characters"))
+    } else if !is_nfc(value) {
+        Err(format!("{what} must be in Unicode NFC form"))
     } else {
         Ok(())
     }
+}
+
+/// The canonical form of an identifier typed into a request: NFC, trimmed.
+/// The result still has to pass [`check_identifier`].
+#[must_use]
+pub fn canonical_identifier(raw: &str) -> String {
+    raw.nfc().collect::<String>().trim().to_owned()
 }
 
 /// The identity-bearing claims this service reads from a token.
@@ -244,5 +259,41 @@ pub mod dev_issuer {
         };
         let key = EncodingKey::from_ed_pem(private_pem)?;
         Ok(encode(&Header::new(Algorithm::EdDSA), &claims, &key)?)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{canonical_identifier, check_identifier};
+
+    const PRECOMPOSED: &str = "caf\u{e9}";
+    const DECOMPOSED: &str = "cafe\u{301}";
+
+    #[test]
+    fn identifiers_must_be_nfc() {
+        assert!(check_identifier("team", PRECOMPOSED).is_ok());
+        let err = check_identifier("team", DECOMPOSED).unwrap_err();
+        assert!(err.contains("NFC"), "{err}");
+        // U+212B ANGSTROM SIGN is canonically U+00C5; only the latter is NFC.
+        assert!(check_identifier("team", "\u{212b}").is_err());
+        assert!(check_identifier("team", "\u{c5}").is_ok());
+    }
+
+    #[test]
+    fn request_identifiers_are_canonicalized_before_checking() {
+        assert_eq!(
+            canonical_identifier(&format!("  {DECOMPOSED} ")),
+            PRECOMPOSED
+        );
+        assert_eq!(canonical_identifier("\u{212b}"), "\u{c5}");
+        assert!(check_identifier("team", &canonical_identifier(DECOMPOSED)).is_ok());
+    }
+
+    #[test]
+    fn other_rules_still_apply() {
+        for bad in ["", " ops", "ops ", "o\u{0}ps", "o\u{7}ps", &"x".repeat(101)] {
+            assert!(check_identifier("team", bad).is_err(), "accepted {bad:?}");
+        }
+        assert!(check_identifier("team", &"\u{e9}".repeat(100)).is_ok());
     }
 }
