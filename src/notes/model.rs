@@ -3,6 +3,7 @@
 
 use serde::{Deserialize, Deserializer, Serialize};
 use time::OffsetDateTime;
+use utoipa::{IntoParams, ToSchema};
 use uuid::Uuid;
 
 use super::policy::{self, Access, NoteAcl};
@@ -48,7 +49,7 @@ impl NoteRow {
 
 // ---------- requests ----------
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CreateNote {
     pub title: String,
@@ -62,7 +63,7 @@ pub struct CreateNote {
 }
 
 /// Partial update. Absent fields are left unchanged.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct UpdateNote {
     pub title: Option<String>,
@@ -70,6 +71,7 @@ pub struct UpdateNote {
     pub tags: Option<Vec<String>>,
     /// Absent = unchanged, `null` = make private, `"team"` = move to team (owner only).
     #[serde(default, deserialize_with = "double_option")]
+    #[schema(value_type = Option<String>)]
     pub team: Option<Option<String>>,
 }
 
@@ -80,7 +82,7 @@ impl UpdateNote {
 }
 
 /// Full replacement of a note's read-only sharing settings.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SharingUpdate {
     /// Readable by every authenticated user.
@@ -90,7 +92,8 @@ pub struct SharingUpdate {
     pub teams: Vec<String>,
 }
 
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Default, Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
 #[serde(deny_unknown_fields)]
 pub struct ListParams {
     /// Full-text search (websearch syntax: `"exact phrase" -excluded or`).
@@ -98,7 +101,9 @@ pub struct ListParams {
     pub tag: Option<String>,
     pub team: Option<String>,
     pub owner: Option<String>,
+    /// Page size, 1-100 (default 20).
     pub limit: Option<u32>,
+    /// `next_cursor` from the previous page.
     pub cursor: Option<String>,
 }
 
@@ -112,15 +117,16 @@ where
 
 // ---------- responses ----------
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, ToSchema)]
 pub struct Sharing {
     pub org_wide: bool,
     pub teams: Vec<String>,
 }
 
 /// What the caller may do with this note, so clients need not reimplement policy.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, ToSchema)]
 pub struct CallerAccess {
+    #[schema(example = "write")]
     pub level: &'static str,
     pub can_edit: bool,
     pub can_delete: bool,
@@ -138,7 +144,7 @@ impl CallerAccess {
     }
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, ToSchema)]
 pub struct NoteResponse {
     pub id: Uuid,
     pub owner: String,
@@ -178,7 +184,7 @@ impl NoteResponse {
 }
 
 /// List item: like [`NoteResponse`] but with an excerpt instead of the full body.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, ToSchema)]
 pub struct NoteSummary {
     pub id: Uuid,
     pub owner: String,
@@ -215,7 +221,7 @@ impl NoteSummary {
     }
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, ToSchema)]
 pub struct Page<T> {
     pub items: Vec<T>,
     /// Pass as `cursor` to fetch the next page; absent on the last page.

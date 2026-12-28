@@ -1153,3 +1153,19 @@ async fn no_op_writes_do_not_create_versions(pool: PgPool) {
         .await;
     assert_eq!(versions(&r.body), vec![1]);
 }
+
+#[sqlx::test]
+async fn serves_openapi_document_and_docs_page(pool: PgPool) {
+    let app = TestApp::new(pool);
+    let r = app
+        .call(Method::GET, "/openapi.json", None, &[], None)
+        .await;
+    assert_eq!(r.status, StatusCode::OK);
+    assert_eq!(r.headers[header::CONTENT_TYPE], "application/json");
+    assert_eq!(r.body["openapi"], "3.1.0");
+    assert!(r.body["paths"]["/v1/notes/{id}/revisions"].is_object());
+
+    let r = app.call(Method::GET, "/docs", None, &[], None).await;
+    assert_eq!(r.status, StatusCode::OK);
+    assert!(r.body.as_str().unwrap().contains("SwaggerUIBundle"));
+}

@@ -21,6 +21,7 @@ use super::{
 use crate::{
     AppState,
     auth::{PERM_SHARE, Principal},
+    error::Problem,
     error::{AppError, AppResult},
 };
 
@@ -37,6 +38,20 @@ pub struct ApiQuery<T>(pub T);
 #[from_request(via(axum::extract::Path), rejection(AppError))]
 pub struct ApiPath<T>(pub T);
 
+#[utoipa::path(
+    post,
+    path = "/notes",
+    tag = "notes",
+    summary = "Create a note",
+    description = "Creates a private note, or a team note if `team` is given (caller must be a member).",
+    request_body = CreateNote,
+    responses(
+        (status = CREATED, description = "Created", body = NoteResponse, headers(("ETag" = String, description = "The note's version as a strong ETag, e.g. \"3\""))),
+        (status = BAD_REQUEST, description = "Invalid input", body = Problem, content_type = "application/problem+json"),
+        (status = UNAUTHORIZED, description = "Missing, invalid or expired bearer token", body = Problem, content_type = "application/problem+json"),
+        (status = FORBIDDEN, description = "Not a member of the requested team", body = Problem, content_type = "application/problem+json"),
+    )
+)]
 pub async fn create(
     State(state): State<AppState>,
     p: Principal,
@@ -59,6 +74,19 @@ pub async fn create(
         .into_response())
 }
 
+#[utoipa::path(
+    get,
+    path = "/notes",
+    tag = "notes",
+    summary = "List visible notes",
+    description = "Notes the caller can read, most recently updated first, with keyset pagination. Filters narrow the result; they never widen visibility.",
+    params(ListParams),
+    responses(
+        (status = OK, description = "One page of notes", body = Page<NoteSummary>),
+        (status = BAD_REQUEST, description = "Invalid input", body = Problem, content_type = "application/problem+json"),
+        (status = UNAUTHORIZED, description = "Missing, invalid or expired bearer token", body = Problem, content_type = "application/problem+json"),
+    )
+)]
 pub async fn list(
     State(state): State<AppState>,
     p: Principal,
@@ -87,6 +115,20 @@ pub async fn list(
     }))
 }
 
+#[utoipa::path(
+    get,
+    path = "/notes/{id}",
+    tag = "notes",
+    summary = "Fetch a note",
+    description = "Supports `If-None-Match` for conditional requests.",
+    params(("id" = Uuid, Path, description = "Note id"), ("If-None-Match" = Option<String>, Header, description = "Return 304 if the note still has this ETag")),
+    responses(
+        (status = OK, description = "The note", body = NoteResponse, headers(("ETag" = String, description = "The note's version as a strong ETag, e.g. \"3\""))),
+        (status = NOT_MODIFIED, description = "Unchanged since the given ETag"),
+        (status = UNAUTHORIZED, description = "Missing, invalid or expired bearer token", body = Problem, content_type = "application/problem+json"),
+        (status = NOT_FOUND, description = "No such note, or not visible to the caller", body = Problem, content_type = "application/problem+json"),
+    )
+)]
 pub async fn get(
     State(state): State<AppState>,
     p: Principal,
@@ -106,6 +148,24 @@ pub async fn get(
     Ok(note_response(row, &p))
 }
 
+#[utoipa::path(
+    patch,
+    path = "/notes/{id}",
+    tag = "notes",
+    summary = "Update a note",
+    description = "Partial update; absent fields are unchanged. `team: null` makes the note private and moving teams is owner-only. A write that changes nothing returns the note without a new version.",
+    params(("id" = Uuid, Path, description = "Note id"), ("If-Match" = String, Header, description = "The ETag you last read, e.g. \"3\"")),
+    request_body = UpdateNote,
+    responses(
+        (status = OK, description = "Updated note", body = NoteResponse, headers(("ETag" = String, description = "The note's version as a strong ETag, e.g. \"3\""))),
+        (status = BAD_REQUEST, description = "Invalid input", body = Problem, content_type = "application/problem+json"),
+        (status = UNAUTHORIZED, description = "Missing, invalid or expired bearer token", body = Problem, content_type = "application/problem+json"),
+        (status = FORBIDDEN, description = "The caller can see the note but may not do this", body = Problem, content_type = "application/problem+json"),
+        (status = NOT_FOUND, description = "No such note, or not visible to the caller", body = Problem, content_type = "application/problem+json"),
+        (status = PRECONDITION_FAILED, description = "Stale If-Match: the ETag header and current_version give the current version", body = Problem, content_type = "application/problem+json"),
+        (status = PRECONDITION_REQUIRED, description = "If-Match header is required", body = Problem, content_type = "application/problem+json"),
+    )
+)]
 pub async fn update(
     State(state): State<AppState>,
     p: Principal,
@@ -170,6 +230,22 @@ pub async fn update(
     }
 }
 
+#[utoipa::path(
+    delete,
+    path = "/notes/{id}",
+    tag = "notes",
+    summary = "Delete a note",
+    description = "Soft delete, owner only. The note disappears for everyone; the owner can restore it.",
+    params(("id" = Uuid, Path, description = "Note id"), ("If-Match" = String, Header, description = "The ETag you last read, e.g. \"3\"")),
+    responses(
+        (status = NO_CONTENT, description = "Deleted"),
+        (status = UNAUTHORIZED, description = "Missing, invalid or expired bearer token", body = Problem, content_type = "application/problem+json"),
+        (status = FORBIDDEN, description = "The caller can see the note but may not do this", body = Problem, content_type = "application/problem+json"),
+        (status = NOT_FOUND, description = "No such note, or not visible to the caller", body = Problem, content_type = "application/problem+json"),
+        (status = PRECONDITION_FAILED, description = "Stale If-Match: the ETag header and current_version give the current version", body = Problem, content_type = "application/problem+json"),
+        (status = PRECONDITION_REQUIRED, description = "If-Match header is required", body = Problem, content_type = "application/problem+json"),
+    )
+)]
 pub async fn delete(
     State(state): State<AppState>,
     p: Principal,
@@ -192,6 +268,20 @@ pub async fn delete(
 
 /// Undo a soft delete. Owner only. Deleted notes are invisible to everyone
 /// else, so to them this is a 404 like any other unknown note.
+#[utoipa::path(
+    post,
+    path = "/notes/{id}/restore",
+    tag = "notes",
+    summary = "Restore a deleted note",
+    description = "Owner only. To anyone else a deleted note does not exist.",
+    params(("id" = Uuid, Path, description = "Note id")),
+    responses(
+        (status = OK, description = "Restored note", body = NoteResponse, headers(("ETag" = String, description = "The note's version as a strong ETag, e.g. \"3\""))),
+        (status = UNAUTHORIZED, description = "Missing, invalid or expired bearer token", body = Problem, content_type = "application/problem+json"),
+        (status = NOT_FOUND, description = "No such note, or not visible to the caller", body = Problem, content_type = "application/problem+json"),
+        (status = CONFLICT, description = "The note is not deleted", body = Problem, content_type = "application/problem+json"),
+    )
+)]
 pub async fn restore(
     State(state): State<AppState>,
     p: Principal,
@@ -215,6 +305,24 @@ pub async fn restore(
 /// Requires edit access. Widening visibility additionally requires the
 /// `notes:share` permission; narrowing it never does, so anyone who can edit
 /// a note can always pull back an over-broad share.
+#[utoipa::path(
+    put,
+    path = "/notes/{id}/sharing",
+    tag = "notes",
+    summary = "Replace read-only sharing",
+    description = "Requires edit access. Widening visibility (adding teams or org-wide) also needs the `notes:share` permission; narrowing never does.",
+    params(("id" = Uuid, Path, description = "Note id"), ("If-Match" = String, Header, description = "The ETag you last read, e.g. \"3\"")),
+    request_body = SharingUpdate,
+    responses(
+        (status = OK, description = "Note with updated sharing", body = NoteResponse, headers(("ETag" = String, description = "The note's version as a strong ETag, e.g. \"3\""))),
+        (status = BAD_REQUEST, description = "Invalid input", body = Problem, content_type = "application/problem+json"),
+        (status = UNAUTHORIZED, description = "Missing, invalid or expired bearer token", body = Problem, content_type = "application/problem+json"),
+        (status = FORBIDDEN, description = "The caller can see the note but may not do this", body = Problem, content_type = "application/problem+json"),
+        (status = NOT_FOUND, description = "No such note, or not visible to the caller", body = Problem, content_type = "application/problem+json"),
+        (status = PRECONDITION_FAILED, description = "Stale If-Match: the ETag header and current_version give the current version", body = Problem, content_type = "application/problem+json"),
+        (status = PRECONDITION_REQUIRED, description = "If-Match header is required", body = Problem, content_type = "application/problem+json"),
+    )
+)]
 pub async fn update_sharing(
     State(state): State<AppState>,
     p: Principal,

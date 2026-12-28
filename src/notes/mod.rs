@@ -5,30 +5,22 @@ pub mod policy;
 pub mod repo;
 pub mod revisions;
 
-use axum::{
-    Router,
-    routing::{get, post, put},
-};
+use utoipa_axum::{router::OpenApiRouter, routes};
 
 use crate::AppState;
 
-pub fn routes() -> Router<AppState> {
-    Router::new()
-        .route("/notes", get(handlers::list).post(handlers::create))
-        .route(
-            "/notes/{id}",
-            get(handlers::get)
-                .patch(handlers::update)
-                .delete(handlers::delete),
-        )
-        .route("/notes/{id}/sharing", put(handlers::update_sharing))
-        .route("/notes/{id}/restore", post(handlers::restore))
-        .route("/notes/{id}/revisions", get(revisions::list))
-        .route("/notes/{id}/revisions/{version}", get(revisions::get))
-        .route(
-            "/notes/{id}/revisions/{version}/revert",
-            post(revisions::revert),
-        )
+/// Routes are registered through `utoipa_axum::routes!`, which adds each
+/// handler to the router AND its `#[utoipa::path]` to the OpenAPI document in
+/// one step, so the published spec cannot drift from what is actually served.
+pub fn routes() -> OpenApiRouter<AppState> {
+    OpenApiRouter::new()
+        .routes(routes!(handlers::list, handlers::create))
+        .routes(routes!(handlers::get, handlers::update, handlers::delete))
+        .routes(routes!(handlers::update_sharing))
+        .routes(routes!(handlers::restore))
+        .routes(routes!(revisions::list))
+        .routes(routes!(revisions::get))
+        .routes(routes!(revisions::revert))
 }
 
 /// A note's ETag is its version number, quoted (a strong validator).

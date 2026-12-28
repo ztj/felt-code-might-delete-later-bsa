@@ -4,11 +4,30 @@ use axum::{
     http::{HeaderValue, StatusCode, header},
     response::{IntoResponse, Response},
 };
-use serde_json::json;
+use serde::Serialize;
+use utoipa::ToSchema;
 
 use crate::notes::etag;
 
 pub type AppResult<T> = Result<T, AppError>;
+
+/// RFC 9457 problem details: the body of every error response.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct Problem {
+    /// Always `about:blank`: the status code carries the meaning.
+    #[serde(rename = "type")]
+    #[schema(example = "about:blank")]
+    pub kind: &'static str,
+    #[schema(example = "Precondition Failed")]
+    pub title: &'static str,
+    #[schema(example = 412)]
+    pub status: u16,
+    #[schema(example = "the note was modified by someone else; current version is 4")]
+    pub detail: String,
+    /// Only on 412: the note's current version, to re-fetch and merge against.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub current_version: Option<i64>,
+}
 
 /// Every error the API can return. Rendered as RFC 9457 `application/problem+json`.
 #[derive(Debug, thiserror::Error)]
@@ -60,15 +79,16 @@ impl IntoResponse for AppError {
             self.to_string()
         };
 
-        let mut body = json!({
-            "type": "about:blank",
-            "title": status.canonical_reason().unwrap_or("error"),
-            "status": status.as_u16(),
-            "detail": detail,
-        });
-        if let Self::PreconditionFailed { current } = &self {
-            body["current_version"] = json!(current);
-        }
+        let body = Problem {
+            kind: "about:blank",
+            title: status.canonical_reason().unwrap_or("Error"),
+            status: status.as_u16(),
+            detail,
+            current_version: match &self {
+                Self::PreconditionFailed { current } => Some(*current),
+                _ => None,
+            },
+        };
 
         let mut response = (status, Json(body)).into_response();
         let headers = response.headers_mut();

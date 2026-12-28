@@ -12,7 +12,7 @@ default:
 # Build and start Postgres + the API in Docker (http://localhost:8080)
 up:
     docker compose up --build -d --wait api
-    @echo "API on {{api}}; try: just demo"
+    @echo "API on {{api}} (docs: {{api}}/docs); try: just demo"
 
 # Stop containers (keeps data)
 down:
@@ -42,6 +42,10 @@ test *args:
 # Run the test suite on the host against the compose Postgres (faster iteration)
 test-local *args: db
     cargo test {{args}}
+
+# Regenerate the committed openapi.json from the code (a test fails if it is stale)
+openapi:
+    UPDATE_OPENAPI=1 cargo test -q --test openapi
 
 # Mint a dev token, e.g. `just token alice --team platform --perm notes:share`
 token *args:

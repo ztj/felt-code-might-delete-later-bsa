@@ -5,7 +5,7 @@ A REST backend for a note-taking service shared among several small teams. It's 
 People capture notes privately or inside a team. Teammates edit team notes together without silently overwriting each other's changes, and every version is kept, with who changed what. Selected notes can be published read-only to other teams, or to everyone.
 
 ```bash
-just up      # build + start Postgres and the API on http://localhost:8080
+just up      # build + start Postgres and the API on http://localhost:8080 (Swagger UI at /docs)
 just demo    # walk through the main flows with curl (needs jq)
 just ci      # fmt + clippy + full test suite, all inside Docker
 ```
@@ -37,6 +37,7 @@ The only prerequisites are **Docker** and **[just](https://github.com/casey/just
 | `just test [args]` | `cargo test` in a Rust container on the compose network, against the compose Postgres |
 | `just ci` | `cargo fmt --check`, `clippy -D warnings`, then `cargo test`, all in Docker. This is the CI entry point. |
 | `just db` / `just run` / `just test-local` | Host-side development against the compose Postgres |
+| `just openapi` | Regenerate the committed [`openapi.json`](openapi.json) from the code |
 | `just token alice --team platform --perm notes:share` | Mint a dev token |
 | `just tokens` / `just keys` | Regenerate the example tokens / the dev signing keypair |
 
@@ -91,7 +92,9 @@ Every note response includes the caller's own `access` (`level`, `can_edit`, `ca
 
 ## API
 
-All endpoints except `/healthz` require a bearer token. Errors are [RFC 9457](https://www.rfc-editor.org/rfc/rfc9457) `application/problem+json`.
+The full contract is in **[`openapi.json`](openapi.json)** (OpenAPI 3.1). The running service also serves it at `/openapi.json`, with Swagger UI at **`/docs`**: paste a token from `dev/tokens/` into *Authorize* to try requests. The spec is generated from the handler annotations and the request/response types themselves. Routes are registered through `utoipa_axum::routes!`, which adds each handler to the router and to the spec in one step, so the two can't drift apart. A test fails if the committed file is stale.
+
+All endpoints except `/healthz`, `/openapi.json` and `/docs` require a bearer token. Errors are [RFC 9457](https://www.rfc-editor.org/rfc/rfc9457) `application/problem+json`.
 
 | Method & path | Purpose | Notes |
 |---|---|---|
@@ -173,11 +176,12 @@ Listing uses **keyset ("seek") pagination** on `(updated_at, id)`. The cursor is
 - **Body diffs in the history view**: a server-side text diff between two versions.
 - **JWKS discovery and key rotation** instead of one static PEM; key ID (`kid`) support.
 - **A team/directory lookup** (or at least stable team IDs in claims) to validate share targets and survive team renames.
-- **OpenAPI** spec generation (e.g. `utoipa`), plus request IDs, metrics and structured JSON logs.
+- Request IDs, metrics and structured JSON logs.
 - **Relevance-ranked search** as a separate sort mode (`ts_rank` with a rank+id keyset), and a "trash" listing for an owner's deleted notes, with a purge job.
 - Rate limiting and per-user quotas; property-based tests for the policy function.
 
 **Change**
+- Vendor the Swagger UI assets (or pin them with subresource integrity) instead of loading them from a CDN. The CDN keeps the build free of asset downloads, but it makes `/docs`, and only `/docs`, depend on unpkg.com.
 - Move migrations to a separate deploy step once there's more than one instance.
 - Switch to compile-time-checked queries (`sqlx prepare` in CI) once the schema settles.
 - If sharing grows richer (per-share expiry, "shared by"), move `shared_teams` to a `note_shares` table.
@@ -190,15 +194,16 @@ Listing uses **keyset ("seek") pagination** on `(updated_at, id)`. The cursor is
 
 `just test` (or `just ci`) runs everything in Docker against the compose Postgres. `#[sqlx::test]` creates a fresh, migrated database **per test**, so tests are isolated and run in parallel.
 
+- **Spec tests (3, [`tests/openapi.rs`](tests/openapi.rs), no database needed):** the committed `openapi.json` matches the code; the spec lists exactly the served operations; every authenticated operation documents 401, and every write to an existing note documents `If-Match`, 412 and 428.
 - **Unit tests (15):** access policy, widening/narrowing detection, cursor encoding, limit bounds, input normalization, `If-Match`/`If-None-Match` parsing, and PATCH's null-versus-absent `team`.
-- **End-to-end tests (22, [`tests/api.rs`](tests/api.rs))** through the real router: rejected tokens (rogue signer, expired, wrong issuer or audience), 404-not-403, team write versus shared read, owner-only moves and deletes, 428/412, a real concurrent-write race (with one revision per winning write), sharing widen/narrow rules, soft delete/restore, pagination stability under inserts, filters and search, the SQL-versus-Rust policy agreement check, and revision history (attribution, changed fields, pagination, editor-only access, revert, no-op writes).
+- **End-to-end tests (23, [`tests/api.rs`](tests/api.rs))** through the real router: rejected tokens (rogue signer, expired, wrong issuer or audience), 404-not-403, team write versus shared read, owner-only moves and deletes, 428/412, a real concurrent-write race (with one revision per winning write), sharing widen/narrow rules, soft delete/restore, pagination stability under inserts, filters and search, the SQL-versus-Rust policy agreement check, and revision history (attribution, changed fields, pagination, editor-only access, revert, no-op writes), and that `/openapi.json` and `/docs` are served.
 
 ## Project layout
 
 ```
 src/
   main.rs            startup: config, key, pool, migrations, graceful shutdown
-  lib.rs             router, AppState, /healthz, /v1/me
+  lib.rs             router + OpenAPI doc, AppState, /healthz, /v1/me, /docs
   config.rs          environment configuration
   auth.rs            JWT verification, Principal extractor, dev_issuer stub
   error.rs           AppError → problem+json
@@ -212,6 +217,8 @@ src/
   bin/mint-token.rs  dev token minting (IdP stub)
 migrations/          schema
 tests/api.rs         end-to-end tests
+tests/openapi.rs     spec freshness and coverage checks
+openapi.json         generated API contract (committed)
 dev/                 dev keypair, example tokens, demo script
 ```
 
@@ -226,6 +233,7 @@ The assessment explicitly encouraged AI. This was built in a pair-programming se
   - **A local, Docker-based `just ci`** instead of GitHub Actions, and no dependency on GitHub during the assessment.
   - I questioned cursor pagination as possibly resource-hungry. Claude explained that keyset cursors are stateless and cheaper than OFFSET, and we kept them, with the tradeoff written up above.
 - **After the core was done, with time to spare, I chose revision history** from Claude's list of follow-ups. Claude proposed the design (atomic snapshot in the same statement as the write, editor-only history, content-only revert) before building it.
+- **I then asked for a generated OpenAPI spec**, followed by a much stricter clippy configuration (`pedantic` and the shadowing lints, all denied) before my review. I confirmed each local lint override interactively.
 - **Claude wrote the code, tests, tooling and this README** under that direction. It worked in small commits, verified each step against a real Postgres in Docker (the full suite plus the demo script against the built container), and fixed what that turned up. One example: sqlx 0.9 refused runtime-built SQL strings, which led to the `concat!` approach rather than suppressing the check.
 - **I reviewed the design decisions, the rationale and the final code.** The design-choice sections reflect the reasoning we discussed, not after-the-fact justification.
 

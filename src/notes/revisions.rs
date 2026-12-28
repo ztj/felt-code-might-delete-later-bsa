@@ -8,6 +8,7 @@
 use axum::{Json, extract::State, http::HeaderMap, response::Response};
 use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
+use utoipa::{IntoParams, ToSchema};
 use uuid::Uuid;
 
 use super::{
@@ -15,7 +16,7 @@ use super::{
         ApiPath, ApiQuery, check_version, content_changes, load_visible, lost_race, note_response,
         parse_if_match,
     },
-    model::{NoteRow, Page, Sharing},
+    model::{NoteResponse, NoteRow, Page, Sharing},
     pagination::clamp_limit,
     policy::Access,
     repo::{self, Audit, ContentChange},
@@ -23,6 +24,7 @@ use super::{
 use crate::{
     AppState,
     auth::Principal,
+    error::Problem,
     error::{AppError, AppResult},
 };
 
@@ -51,7 +53,7 @@ impl RevisionAction {
 }
 
 /// History entry without the snapshot, as listed.
-#[derive(Debug, Serialize, sqlx::FromRow)]
+#[derive(Debug, Serialize, sqlx::FromRow, ToSchema)]
 pub struct RevisionMeta {
     pub version: i64,
     pub action: String,
@@ -73,7 +75,7 @@ pub struct RevisionRow {
     pub shared_teams: Vec<String>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, ToSchema)]
 pub struct RevisionResponse {
     pub note_id: Uuid,
     #[serde(flatten)]
@@ -85,7 +87,8 @@ pub struct RevisionResponse {
     pub sharing: Sharing,
 }
 
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Default, Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
 #[serde(deny_unknown_fields)]
 pub struct RevisionListParams {
     pub limit: Option<u32>,
@@ -93,6 +96,21 @@ pub struct RevisionListParams {
 }
 
 /// `GET /v1/notes/{id}/revisions`: newest first, keyset-paginated on version.
+#[utoipa::path(
+    get,
+    path = "/notes/{id}/revisions",
+    tag = "revisions",
+    summary = "List a note's revisions",
+    description = "Newest first. Only for people who can edit the note.",
+    params(("id" = Uuid, Path, description = "Note id"), RevisionListParams),
+    responses(
+        (status = OK, description = "One page of revisions", body = Page<RevisionMeta>),
+        (status = BAD_REQUEST, description = "Invalid input", body = Problem, content_type = "application/problem+json"),
+        (status = UNAUTHORIZED, description = "Missing, invalid or expired bearer token", body = Problem, content_type = "application/problem+json"),
+        (status = FORBIDDEN, description = "Read-only access: history is for editors only", body = Problem, content_type = "application/problem+json"),
+        (status = NOT_FOUND, description = "No such note, or not visible to the caller", body = Problem, content_type = "application/problem+json"),
+    )
+)]
 pub async fn list(
     State(state): State<AppState>,
     p: Principal,
@@ -122,6 +140,20 @@ pub async fn list(
 }
 
 /// `GET /v1/notes/{id}/revisions/{version}`: the full snapshot at that version.
+#[utoipa::path(
+    get,
+    path = "/notes/{id}/revisions/{version}",
+    tag = "revisions",
+    summary = "Fetch one revision",
+    description = "Full snapshot of the note at that version.",
+    params(("id" = Uuid, Path, description = "Note id"), ("version" = i64, Path, description = "Revision (note version) number")),
+    responses(
+        (status = OK, description = "The revision", body = RevisionResponse),
+        (status = UNAUTHORIZED, description = "Missing, invalid or expired bearer token", body = Problem, content_type = "application/problem+json"),
+        (status = FORBIDDEN, description = "Read-only access: history is for editors only", body = Problem, content_type = "application/problem+json"),
+        (status = NOT_FOUND, description = "No such note, or not visible to the caller", body = Problem, content_type = "application/problem+json"),
+    )
+)]
 pub async fn get(
     State(state): State<AppState>,
     p: Principal,
@@ -149,6 +181,22 @@ pub async fn get(
 /// title, body and tags as a NEW version (history is append-only). Team and
 /// sharing are deliberately left alone: reverting content must not silently
 /// change who can see the note. Requires `If-Match` like any other write.
+#[utoipa::path(
+    post,
+    path = "/notes/{id}/revisions/{version}/revert",
+    tag = "revisions",
+    summary = "Revert to a revision",
+    description = "Restores that version's title, body and tags as a new version. Team and sharing are not changed.",
+    params(("id" = Uuid, Path, description = "Note id"), ("version" = i64, Path, description = "Revision (note version) number"), ("If-Match" = String, Header, description = "The ETag you last read, e.g. \"3\"")),
+    responses(
+        (status = OK, description = "Note after the revert", body = NoteResponse, headers(("ETag" = String, description = "The note's version as a strong ETag, e.g. \"3\""))),
+        (status = UNAUTHORIZED, description = "Missing, invalid or expired bearer token", body = Problem, content_type = "application/problem+json"),
+        (status = FORBIDDEN, description = "The caller can see the note but may not do this", body = Problem, content_type = "application/problem+json"),
+        (status = NOT_FOUND, description = "No such note, or not visible to the caller", body = Problem, content_type = "application/problem+json"),
+        (status = PRECONDITION_FAILED, description = "Stale If-Match: the ETag header and current_version give the current version", body = Problem, content_type = "application/problem+json"),
+        (status = PRECONDITION_REQUIRED, description = "If-Match header is required", body = Problem, content_type = "application/problem+json"),
+    )
+)]
 pub async fn revert(
     State(state): State<AppState>,
     p: Principal,
