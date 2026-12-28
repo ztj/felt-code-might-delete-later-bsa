@@ -182,6 +182,11 @@ fn request(
 }
 
 async fn check(router: &Router, token: &str, note: &str, probe: &Probe) {
+    // Request bodies have exactly one shape: an object.
+    let must_be_refused_as_non_object = matches!(
+        probe,
+        Probe::Create(Payload::Json(v), Some("application/json")) if !v.is_object()
+    );
     let req = match probe {
         Probe::Create(p, c) => request(Method::POST, "/v1/notes", token, Some((p, *c)), None),
         Probe::Patch(p, c, m) => request(
@@ -240,6 +245,10 @@ async fn check(router: &Router, token: &str, note: &str, probe: &Probe) {
         );
         let problem: Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(problem["status"], status.as_u16(), "{text}");
+    }
+    if must_be_refused_as_non_object {
+        assert_eq!(status.as_u16(), 400, "{text}");
+        assert!(text.contains("expected a JSON object"), "{text}");
     }
 }
 

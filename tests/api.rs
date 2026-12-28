@@ -276,6 +276,50 @@ async fn me_reflects_token_claims(pool: PgPool) {
     );
 }
 
+#[sqlx::test]
+async fn request_bodies_must_be_json_objects(pool: PgPool) {
+    let app = TestApp::new(pool);
+    for body in [
+        json!(["hello"]),
+        json!([]),
+        json!("hello"),
+        json!(42),
+        Value::Null,
+    ] {
+        let rejected = app
+            .call(
+                Method::POST,
+                "/v1/notes",
+                Some(&alice()),
+                &[],
+                Some(body.clone()),
+            )
+            .await;
+        assert_eq!(rejected.status, StatusCode::BAD_REQUEST, "accepted {body}");
+        let detail = rejected.body["detail"].as_str().unwrap();
+        assert!(detail.contains("expected a JSON object"), "{detail}");
+    }
+
+    let note = app
+        .create(&alice(), json!({"title": "t", "team": "platform"}))
+        .await;
+    let id = note.id();
+    // Positionally, the fourth null would have meant `team: null`.
+    let patched = app
+        .patch(&alice(), &id, "\"1\"", json!([null, null, null, null]))
+        .await;
+    assert_eq!(patched.status, StatusCode::BAD_REQUEST, "{}", patched.body);
+    let shared = app
+        .share(&alice(), &id, "\"1\"", json!([true, ["ops"]]))
+        .await;
+    assert_eq!(shared.status, StatusCode::BAD_REQUEST, "{}", shared.body);
+
+    let unchanged = app.get(&alice(), &format!("/v1/notes/{id}")).await;
+    assert_eq!(unchanged.etag(), "\"1\"");
+    assert_eq!(unchanged.body["team"], "platform");
+    assert_eq!(unchanged.body["sharing"]["org_wide"], false);
+}
+
 // ---------- create / read ----------
 
 #[sqlx::test]

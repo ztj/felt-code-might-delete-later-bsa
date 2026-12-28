@@ -1,8 +1,14 @@
+use std::{fmt, marker::PhantomData};
+
 use axum::{
     Json,
-    extract::{FromRequest, FromRequestParts, State},
+    extract::{FromRequest, FromRequestParts, Request, State},
     http::{HeaderMap, HeaderValue, StatusCode, header},
     response::{IntoResponse, Response},
+};
+use serde::{
+    Deserialize, Deserializer,
+    de::{DeserializeOwned, MapAccess, Visitor, value::MapAccessDeserializer},
 };
 use uuid::Uuid;
 
@@ -26,9 +32,54 @@ use crate::{
 };
 
 // Extractor wrappers so malformed input yields our problem+json errors.
-#[derive(FromRequest)]
-#[from_request(via(axum::Json), rejection(AppError))]
+
+/// A JSON request body, which must be an object.
+///
+/// serde's derived structs also accept a JSON array, filling fields in
+/// declaration order (`["hello"]` would be a valid create). That second,
+/// undocumented encoding is refused here, so a request body has exactly one
+/// shape.
 pub struct ApiJson<T>(pub T);
+
+impl<S, T> FromRequest<S> for ApiJson<T>
+where
+    S: Send + Sync,
+    T: DeserializeOwned,
+{
+    type Rejection = AppError;
+
+    async fn from_request(req: Request, state: &S) -> Result<Self, Self::Rejection> {
+        let Json(JsonObject(value)) = Json::<JsonObject<T>>::from_request(req, state).await?;
+        Ok(Self(value))
+    }
+}
+
+/// Deserializes `T` only from a JSON object. Parsing straight from the input,
+/// rather than via `serde_json::Value`, keeps serde's duplicate-field errors
+/// and the line and column in messages.
+struct JsonObject<T>(T);
+
+impl<'de, T: Deserialize<'de>> Deserialize<'de> for JsonObject<T> {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct ObjectOnly<T>(PhantomData<T>);
+
+        impl<'de, T: Deserialize<'de>> Visitor<'de> for ObjectOnly<T> {
+            type Value = T;
+
+            fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+                f.write_str("a JSON object")
+            }
+
+            fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<T, A::Error> {
+                T::deserialize(MapAccessDeserializer::new(map))
+            }
+        }
+
+        deserializer
+            .deserialize_map(ObjectOnly(PhantomData))
+            .map(JsonObject)
+    }
+}
 
 #[derive(FromRequestParts)]
 #[from_request(via(axum::extract::Query), rejection(AppError))]
@@ -477,6 +528,47 @@ mod tests {
         assert!(if_none_match_hits(&v("\"1\", \"3\""), 3));
         assert!(if_none_match_hits(&v("*"), 3));
         assert!(!if_none_match_hits(&v("\"2\""), 3));
+    }
+}
+
+#[cfg(test)]
+mod body_shape {
+    use super::{CreateNote, JsonObject, SharingUpdate, UpdateNote};
+
+    fn create(json: &str) -> Result<CreateNote, serde_json::Error> {
+        serde_json::from_str::<JsonObject<CreateNote>>(json).map(|JsonObject(v)| v)
+    }
+
+    #[test]
+    fn objects_are_accepted() {
+        let note = create(r#"{"title":"hello","tags":["x"]}"#).unwrap();
+        assert_eq!(note.title, "hello");
+        assert_eq!(note.tags, ["x"]);
+    }
+
+    #[test]
+    fn arrays_and_scalars_are_refused() {
+        for json in [r#"["hello"]"#, "[]", r#""hello""#, "42", "true", "null"] {
+            let err = create(json).unwrap_err().to_string();
+            assert!(err.contains("expected a JSON object"), "{json}: {err}");
+        }
+        assert!(serde_json::from_str::<JsonObject<UpdateNote>>("[null,null,null,null]").is_err());
+        assert!(serde_json::from_str::<JsonObject<SharingUpdate>>(r#"[true,["ops"]]"#).is_err());
+    }
+
+    /// The reason not to go through `serde_json::Value`, which keeps the last duplicate.
+    #[test]
+    fn duplicate_fields_are_still_refused() {
+        let err = create(r#"{"title":"a","title":"b"}"#)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("duplicate field"), "{err}");
+    }
+
+    #[test]
+    fn struct_rules_still_apply_inside_the_object() {
+        assert!(create(r#"{"title":"a","extra":1}"#).is_err());
+        assert!(create(r#"{"body":"no title"}"#).is_err());
     }
 }
 
