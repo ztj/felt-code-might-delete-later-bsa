@@ -103,20 +103,20 @@ All endpoints except `/healthz`, `/openapi.json` and `/docs` require a bearer to
 |---|---|---|
 | `GET /healthz` | Liveness + DB check | unauthenticated |
 | `GET /v1/me` | Echo the caller's identity as the service sees it | handy for debugging tokens |
-| `POST /v1/notes` | Create `{title, body?, tags?, team?}` | `201`, `Location`, `ETag: "1"` |
+| `POST /v1/notes` | Create `{title, body?, tags?, team?}`; omit `team` for a private note | `201`, `Location`, `ETag: "1"` |
 | `GET /v1/notes` | List visible notes, newest-updated first | `q`, `tag`, `team`, `owner`, `limit` (1–100, default 20), `cursor` |
 | `GET /v1/notes/{id}` | Fetch one note | `ETag`; `If-None-Match` → `304` |
-| `PATCH /v1/notes/{id}` | Partial update `{title?, body?, tags?, team?}` | **`If-Match` required**; `team: null` makes it private (owner only) |
+| `PATCH /v1/notes/{id}` | Partial update `{title?, body?, tags?, team?}`, at least one field | **`If-Match` required**; `team: null` makes it private (owner only); `null` anywhere else is a `400` |
 | `PUT /v1/notes/{id}/sharing` | Replace sharing `{org_wide, teams}` | **`If-Match` required** |
-| `DELETE /v1/notes/{id}` | Soft delete (owner) | **`If-Match` required**; `204` |
-| `POST /v1/notes/{id}/restore` | Undo a delete (owner) | `409` if not deleted |
+| `DELETE /v1/notes/{id}` | Soft delete (owner) | **`If-Match` required**; `204` with the `ETag` to restore with |
+| `POST /v1/notes/{id}/restore` | Undo a delete (owner) | **`If-Match` required** (the delete's `ETag`); `409` if not deleted |
 | `GET /v1/notes/{id}/revisions` | History, newest first: `version`, `action`, `editor`, `changed` | editors only; `limit`, `cursor` |
 | `GET /v1/notes/{id}/revisions/{version}` | Full snapshot at that version | editors only |
 | `POST /v1/notes/{id}/revisions/{version}/revert` | Restore that version's title/body/tags as a new version | **`If-Match` required**; team and sharing untouched |
 
 List responses are `{"items": [...], "next_cursor": "..."}`. Items carry a 280-character `excerpt` instead of the full `body`. `next_cursor` is absent on the last page. `q` uses Postgres `websearch_to_tsquery` syntax (`"exact phrase"`, `-exclude`, `or`), stemmed and weighted over title and body.
 
-Status codes worth knowing: `401` (bad or missing token), `403` (you can see it but may not do that), `404` (doesn't exist *or* you can't see it), `412` (stale `If-Match`; the response carries the current `ETag` and `current_version`), `428` (a write without `If-Match`).
+Status codes worth knowing: `401` (bad or missing token), `403` (you can see it but may not do that), `404` (doesn't exist *or* you can't see it), `412` (stale `If-Match`; the response carries the current `ETag` and `current_version`), `428` (a write without `If-Match`), `413` (body over 512 KB), `415` (body not sent as `application/json`). `If-Match` has exactly one accepted spelling, the `ETag` as the server writes it (`"3"`). `*`, weak tags, lists, `"+3"` and `"03"` are all `400`. Every error, including unknown routes (`404`) and methods (`405`, with `Allow`), is `application/problem+json`.
 
 ## Design choices I spent the most time on
 
@@ -143,7 +143,7 @@ The requirement was team collaboration plus *selective* read-only sharing across
 
 ### 3. Optimistic concurrency: `ETag` / `If-Match`, enforced as a compare-and-swap in SQL
 
-Shared team notes mean two people *will* edit the same note at the same time, and last-write-wins silently throws one person's work away. Each note has a `version`, exposed as a strong `ETag`. Every write to an existing note (PATCH, sharing, DELETE) **must** send `If-Match`. Without it the server returns **428**, so a client can't opt out of the protection by accident. A stale version gets **412**, along with the current version so the client can re-fetch and merge.
+Shared team notes mean two people *will* edit the same note at the same time, and last-write-wins silently throws one person's work away. Each note has a `version`, exposed as a strong `ETag`. Every write to an existing note (PATCH, sharing, DELETE, restore, revert) **must** send `If-Match`, with no exceptions. Without it the server returns **428**, so a client can't opt out of the protection by accident. A stale version gets **412**, along with the current version so the client can re-fetch and merge.
 
 The check isn't just in application code, where two requests could both pass it before either writes. The write itself is `UPDATE ... WHERE id = $1 AND version = $2`, so Postgres guarantees exactly one of two racing writers wins. There's a test that fires real concurrent PATCHes and asserts exactly one 200 and one 412 per round, and exactly one revision per successful write. I chose this over pessimistic locks (no lock lifetime or abandoned-lock problems, and it works naturally over stateless HTTP) and over CRDT/OT merging (the right answer for real-time co-editing, but far beyond this scope).
 
@@ -175,7 +175,7 @@ Listing uses **keyset ("seek") pagination** on `(updated_at, id)`. The cursor is
   - The PATCH `team` field's `Option<Option<String>>` became an explicit tri-state `Patch<T> { Absent, Null, Value }`.
   - Test responses got descriptive names (`stale`, `widened`, `reverted`, ...) instead of a rebound `r`.
 - **PATCH merges in the application**, then writes the whole row under the version check. That's safe precisely *because* of the compare-and-swap.
-- **One shape per input.** Request bodies must be JSON objects. serde's derived structs also accept arrays positionally (`["hello"]` was a valid create, and `[null,null,null,null]` as a PATCH moved a note out of its team). `ApiJson` now refuses that encoding through a small object-only deserializer rather than a round-trip through `serde_json::Value`, which would have silently kept the last of any duplicate keys.
+- **One shape per input.** Request bodies must be JSON objects, sent as exactly `application/json` (axum alone also accepts any `application/*+json`). `null` is accepted only where it means something (PATCH `team`); elsewhere it would just be a second spelling of "absent". `If-Match` has a single spelling. Arrays were the subtle case: serde's derived structs also accept them positionally (`["hello"]` was a valid create, and `[null,null,null,null]` as a PATCH moved a note out of its team). `ApiJson` now refuses that encoding through a small object-only deserializer rather than a round-trip through `serde_json::Value`, which would have silently kept the last of any duplicate keys.
 
 ## What I'd change with more time
 
@@ -204,9 +204,10 @@ Listing uses **keyset ("seek") pagination** on `(updated_at, id)`. The cursor is
 
 `just test` (or `just ci`) runs everything in Docker against the compose Postgres. `#[sqlx::test]` creates a fresh, migrated database **per test**, so tests are isolated and run in parallel.
 
-- **Spec tests (3, [`tests/openapi.rs`](tests/openapi.rs), no database needed):** the committed `openapi.json` matches the code; the spec lists exactly the served operations; every authenticated operation documents 401, and every write to an existing note documents `If-Match`, 412 and 428.
-- **Unit tests (22):** access policy, widening/narrowing detection, cursor encoding, limit bounds, input normalization, `If-Match`/`If-None-Match` parsing, PATCH's null-versus-absent `team`, request-body shape (arrays and scalars refused, duplicate fields still refused), and the identifier rule (NFC included).
-- **End-to-end tests (27, [`tests/api.rs`](tests/api.rs))** through the real router: rejected tokens (rogue signer, expired, wrong issuer or audience, malformed identity claims), canonical identity regardless of claim order and duplicates, non-object request bodies refused, identifier rules on request fields and filters, 404-not-403, team write versus shared read, owner-only moves and deletes, 428/412, a real concurrent-write race (with one revision per winning write), sharing widen/narrow rules, soft delete/restore, pagination stability under inserts, filters and search, the SQL-versus-Rust policy agreement check, and revision history (attribution, changed fields, pagination, editor-only access, revert, no-op writes), and that `/openapi.json` and `/docs` are served.
+- **Spec tests (3, [`tests/openapi.rs`](tests/openapi.rs), no database needed):** the committed `openapi.json` matches the code; the spec lists exactly the served operations; every authenticated operation documents 401 (with `WWW-Authenticate`) and 500, and every write to an existing note, restore included, documents `If-Match`, 400, 412 (with `ETag`) and 428.
+- **Spec conformance, on every request the other tests make ([`tests/support`](tests/support/mod.rs)).** Each response the end-to-end, model and junk-input tests receive is checked against the committed spec. The status must be documented for that operation, documented headers must be present, the `Content-Type` must match, and the body must satisfy its schema. A path or method the spec doesn't have must get the problem+json 404/405. Requests are checked too: the spec must accept every request the model sends, and must accept an edit exactly when the code does. Bodies the code refuses must be spec-invalid, and a junk create the spec calls valid must not be refused as bad input. The validator covers only the JSON Schema subset the spec uses, and it fails on any keyword it doesn't know. To check it can fail, I planted three mismatches (an undocumented 415, a missing problem+json fallback, an undocumented response field), and each one failed the suite. The facts this checks against come from one place: [`src/spec.rs`](src/spec.rs) writes the code's own constants into the spec (limits, the `If-Match` pattern, enums from `Access` and `RevisionAction`, and headers).
+- **Unit tests (24):** access policy, widening/narrowing detection, cursor encoding, limit bounds, input normalization, `If-Match`/`If-None-Match` parsing, PATCH's null-versus-absent `team`, request-body shape (arrays and scalars refused, duplicate fields still refused), the identifier rule (NFC included), `null` refused where it means nothing, and the accepted content types.
+- **End-to-end tests (31, [`tests/api.rs`](tests/api.rs))** through the real router: the one `If-Match` spelling, restore requiring `If-Match` (and recovering the ETag from a 412), problem+json for unknown routes and methods, 413 and 415, rejected tokens (rogue signer, expired, wrong issuer or audience, malformed identity claims), canonical identity regardless of claim order and duplicates, non-object request bodies refused, identifier rules on request fields and filters, 404-not-403, team write versus shared read, owner-only moves and deletes, 428/412, a real concurrent-write race (with one revision per winning write), sharing widen/narrow rules, soft delete/restore, pagination stability under inserts, filters and search, the SQL-versus-Rust policy agreement check, and revision history (attribution, changed fields, pagination, editor-only access, revert, no-op writes), and that `/openapi.json` and `/docs` are served.
 
 ### Property tests (fuzzing without the tooling)
 
@@ -214,7 +215,7 @@ These use [`proptest`](https://crates.io/crates/proptest), a single dev-dependen
 
 - **Model-based test of the whole API ([`tests/model.rs`](tests/model.rs)).** This is the most valuable test in the repo. It generates random sequences of up to 40 steps (create, edit, share, delete, restore, revert) by five users in overlapping teams, using current, stale or missing ETags. Each step runs against the real router and Postgres, and also against a deliberately naive in-memory model of the spec. The status code and returned note must match the model, and after every step each user's view of the touched note (whether it exists, its content, the caller's access level) must match too. After each sequence, every user's paged listing and every note's history are checked against the model. To check that the test has teeth, I planted a policy bug (org-wide sharing granting write). The test caught it and shrank it to a two-step reproduction. An earlier, weaker version of the generator missed that bug, which is why actors are now biased toward note owners.
 - **Junk input ([`tests/junk_input.rs`](tests/junk_input.rs)).** This throws arbitrary JSON (with real field names mixed in), raw bytes, wrong content types, random query strings, path segments and `If-Match` values at every route. No request may get a 5xx, and every 4xx must be `problem+json` with a matching `status`. A create with any non-object JSON body must be a 400.
-- **Pure properties (16, in the modules):** cursors round-trip, and no input, however hostile, panics the decoder. `If-Match` accepts every strong ETag and never panics. Accepted tags are canonical and idempotent for arbitrary Unicode. More team memberships never reduce access. Anything that `is_narrowing` lets through without `notes:share` never raises anyone's access, and every genuine reduction counts as a narrowing.
+- **Pure properties (17, in the modules):** cursors round-trip, and no input, however hostile, panics the decoder. `If-Match` accepts exactly the canonical spelling of each version and never panics. Accepted tags are canonical and idempotent for arbitrary Unicode. More team memberships never reduce access. Anything that `is_narrowing` lets through without `notes:share` never raises anyone's access, and every genuine reduction counts as a narrowing.
 - **Tokens ([`tests/token_properties.rs`](tests/token_properties.rs)):** genuine tokens yield the canonical identity, and claim order and duplicates never change the principal. A token is accepted *exactly* when every identifier in it is well formed, checked against an independent restatement of the rule over arbitrary Unicode. Foreign signatures are rejected, changing any single character of a token gets it rejected, and arbitrary strings are rejected.
 
 **These tests found two real bugs**, both fixed, with their seeds committed:
@@ -232,6 +233,7 @@ src/
   config.rs          environment configuration
   auth.rs            JWT verification, Principal extractor, dev_issuer stub
   error.rs           AppError → problem+json
+  spec.rs            writes the code's limits, patterns and enums into the OpenAPI document
   notes/
     policy.rs        who may do what (pure, unit tested)
     model.rs         rows, request/response types, validation
@@ -246,6 +248,7 @@ tests/model.rs       model-based property test of the whole API
 tests/junk_input.rs  arbitrary-input property test (no 5xx, always problem+json)
 tests/token_properties.rs  JWT verification properties
 tests/openapi.rs     spec freshness and coverage checks
+tests/support/       checks every test response (and request) against the spec
 proptest-regressions/  saved failing seeds, replayed first (committed)
 openapi.json         generated API contract (committed)
 dev/                 dev keypair, example tokens, demo script
@@ -265,6 +268,7 @@ The assessment explicitly encouraged AI. This was built in a pair-programming se
 - **I then asked for a generated OpenAPI spec**, followed by a much stricter clippy configuration (`pedantic` and the shadowing lints, all denied) before my review. I asked Claude to confirm any local override with me first. It brought me the two cases where an override was plausible (`option_option` on the PATCH body, and `shadow_unrelated` across the tests), and I chose a real fix both times, so there are no overrides.
 - **I asked for fuzz testing, as long as it didn't pull in heavy dependencies or sketchy tools.** I'd never set it up for a Rust project. Claude proposed `proptest` over `cargo-fuzz` (stable toolchain, one dev-dependency) and suggested starting with a model-based test of the whole API, then pure-function properties, then junk input. The run found two real bugs: a cursor overflow and a NUL-byte 500. Claude also checked the model test by mutation, and when the first version missed a planted policy bug it strengthened the generator.
 - **I asked how the arrays-as-objects quirk the junk test surfaced actually behaved.** Claude tested it against the running service: an array body was a positional encoding with full validation, and the surprising case was a PATCH of four nulls moving a note out of its team. I had it close that, and also validate and canonicalize JWT claims. My reasoning was not distrust of the IdP but early elimination of program-state permutations as a general rule of defensive design. Claude noticed that a fix through `serde_json::Value` would silently accept duplicate keys and used an object-only deserializer instead. It also found that `sub` was being silently trimmed, and made `Principal` constructible only through validation.
+- **I asked for NFC, and for an audit of where the OpenAPI spec's claims weren't upheld.** Claude applied NFC the same way as the whitespace rule: claims must already be NFC, and request input is normalized. It then probed every claim the spec makes against the running service and validated real responses against the schemas. It came back with 11 candidates, from restore being the one write without `If-Match` to `"+3"` being accepted as an ETag. I had it implement all of them. The last one was a conformance check on every test response, so the spec can't drift again. Claude also checked that the checker can fail, by planting mismatches. One of its commands was blocked by auto mode, correctly: it would have reverted a planted bug with `git checkout` on a file still holding uncommitted work. Claude committed first and restored from explicit backups instead.
 - **Claude wrote the code, tests, tooling and this README** under that direction. It worked in small commits, verified each step against a real Postgres in Docker (the full suite plus the demo script against the built container), and fixed what that turned up. One example: sqlx 0.9 refused runtime-built SQL strings, which led to the `concat!` approach rather than suppressing the check.
 - **I reviewed the design decisions, the rationale and the final code.** The design-choice sections reflect the reasoning we discussed, not after-the-fact justification.
 
@@ -294,3 +298,10 @@ See `git log` for the authoritative history. At the time of writing:
 20. Validate and canonicalize identity claims and request identifiers
 21. Document input canonicalization
 22. Require NFC identifiers; canonicalize request identifiers to NFC
+23. Require If-Match on restore; one If-Match spelling; spec states the rules
+24. Refuse null where it would only mean absent
+25. Return problem+json for unknown routes and methods
+26. Accept only application/json bodies; keep 413 and 415 statuses
+27. Declare the code's input rules and output guarantees in the spec
+28. Check every test response against the spec
+29. Document the spec audit changes
