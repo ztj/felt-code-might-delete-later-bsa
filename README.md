@@ -36,6 +36,7 @@ The only prerequisites are **Docker** and **[just](https://github.com/casey/just
 | `just demo` | Scripted tour: create, team edit, stale-ETag 412, sharing, read-only access, search |
 | `just test [args]` | `cargo test` in a Rust container on the compose network, against the compose Postgres |
 | `just ci` | `cargo fmt --check`, strict clippy (see below), then `cargo test`, all in Docker. This is the CI entry point. |
+| `just fuzz [cases]` | Long property-test run in release mode (default 5000 cases each, about 10s; see [Testing](#testing)) |
 | `just db` / `just run` / `just test-local` | Host-side development against the compose Postgres |
 | `just openapi` | Regenerate the committed [`openapi.json`](openapi.json) from the code |
 | `just token alice --team platform --perm notes:share` | Mint a dev token |
@@ -183,7 +184,8 @@ Listing uses **keyset ("seek") pagination** on `(updated_at, id)`. The cursor is
 - **A team/directory lookup** (or at least stable team IDs in claims) to validate share targets and survive team renames.
 - Request IDs, metrics and structured JSON logs.
 - **Relevance-ranked search** as a separate sort mode (`ts_rank` with a rank+id keyset), and a "trash" listing for an owner's deleted notes, with a purge job.
-- Rate limiting and per-user quotas; property-based tests for the policy function.
+- Rate limiting and per-user quotas.
+- **Coverage-guided fuzzing** (`cargo-fuzz`/libFuzzer) for the cursor and header parsers, as a scheduled job. It needs a nightly toolchain, so I kept it out of the main build (see [Testing](#testing)).
 
 **Change**
 - Vendor the Swagger UI assets (or pin them with subresource integrity) instead of loading them from a CDN. The CDN keeps the build free of asset downloads, but it makes `/docs`, and only `/docs`, depend on unpkg.com.
@@ -202,6 +204,21 @@ Listing uses **keyset ("seek") pagination** on `(updated_at, id)`. The cursor is
 - **Spec tests (3, [`tests/openapi.rs`](tests/openapi.rs), no database needed):** the committed `openapi.json` matches the code; the spec lists exactly the served operations; every authenticated operation documents 401, and every write to an existing note documents `If-Match`, 412 and 428.
 - **Unit tests (15):** access policy, widening/narrowing detection, cursor encoding, limit bounds, input normalization, `If-Match`/`If-None-Match` parsing, and PATCH's null-versus-absent `team`.
 - **End-to-end tests (23, [`tests/api.rs`](tests/api.rs))** through the real router: rejected tokens (rogue signer, expired, wrong issuer or audience), 404-not-403, team write versus shared read, owner-only moves and deletes, 428/412, a real concurrent-write race (with one revision per winning write), sharing widen/narrow rules, soft delete/restore, pagination stability under inserts, filters and search, the SQL-versus-Rust policy agreement check, and revision history (attribution, changed fields, pagination, editor-only access, revert, no-op writes), and that `/openapi.json` and `/docs` are served.
+
+### Property tests (fuzzing without the tooling)
+
+These use [`proptest`](https://crates.io/crates/proptest), a single dev-dependency with default features off. It generates random inputs, and when a property fails it shrinks the input to a minimal reproduction. Failing seeds are saved (under `proptest-regressions/`, or next to the test for files in `tests/`) and replayed first on every later run. `just test` runs a quick pass of each; `just fuzz` runs thousands of cases in release mode.
+
+- **Model-based test of the whole API ([`tests/model.rs`](tests/model.rs)).** This is the most valuable test in the repo. It generates random sequences of up to 40 steps (create, edit, share, delete, restore, revert) by five users in overlapping teams, using current, stale or missing ETags. Each step runs against the real router and Postgres, and also against a deliberately naive in-memory model of the spec. The status code and returned note must match the model, and after every step each user's view of the touched note (whether it exists, its content, the caller's access level) must match too. After each sequence, every user's paged listing and every note's history are checked against the model. To check that the test has teeth, I planted a policy bug (org-wide sharing granting write). The test caught it and shrank it to a two-step reproduction. An earlier, weaker version of the generator missed that bug, which is why actors are now biased toward note owners.
+- **Junk input ([`tests/junk_input.rs`](tests/junk_input.rs)).** This throws arbitrary JSON (with real field names mixed in), raw bytes, wrong content types, random query strings, path segments and `If-Match` values at every route. No request may get a 5xx, and every 4xx must be `problem+json` with a matching `status`.
+- **Pure properties (16, in the modules):** cursors round-trip, and no input, however hostile, panics the decoder. `If-Match` accepts every strong ETag and never panics. Accepted tags are canonical and idempotent for arbitrary Unicode. More team memberships never reduce access. Anything that `is_narrowing` lets through without `notes:share` never raises anyone's access, and every genuine reduction counts as a narrowing.
+- **Tokens ([`tests/token_properties.rs`](tests/token_properties.rs)):** claims round-trip, foreign signatures are rejected, changing any single character of a token gets it rejected, and arbitrary strings are rejected.
+
+**These tests found two real bugs**, both fixed, with their seeds committed:
+1. A crafted pagination cursor overflowed an `i128` multiplication. That is a panic in debug builds and a silently wrong timestamp in release builds.
+2. A NUL character (`\u0000`) in a title, body, shared team or list filter is valid JSON or query input, but Postgres `text` can't store it, so the database error surfaced as a **500**. These fields now reject NUL with a 400.
+
+Why not `cargo-fuzz`? Coverage-guided fuzzing needs a nightly toolchain and libFuzzer. That's a reasonable addition as a separate scheduled job, but too heavy for this build. proptest runs on stable as an ordinary `cargo test`, and its strategies produce well-formed requests, which a byte-level fuzzer would mostly fail to do.
 
 ## Project layout
 
@@ -222,7 +239,11 @@ src/
   bin/mint-token.rs  dev token minting (IdP stub)
 migrations/          schema
 tests/api.rs         end-to-end tests
+tests/model.rs       model-based property test of the whole API
+tests/junk_input.rs  arbitrary-input property test (no 5xx, always problem+json)
+tests/token_properties.rs  JWT verification properties
 tests/openapi.rs     spec freshness and coverage checks
+proptest-regressions/  saved failing seeds, replayed first (committed)
 openapi.json         generated API contract (committed)
 dev/                 dev keypair, example tokens, demo script
 ```
@@ -239,6 +260,7 @@ The assessment explicitly encouraged AI. This was built in a pair-programming se
   - I questioned cursor pagination as possibly resource-hungry. Claude explained that keyset cursors are stateless and cheaper than OFFSET, and we kept them, with the tradeoff written up above.
 - **After the core was done, with time to spare, I chose revision history** from Claude's list of follow-ups. Claude proposed the design (atomic snapshot in the same statement as the write, editor-only history, content-only revert) before building it.
 - **I then asked for a generated OpenAPI spec**, followed by a much stricter clippy configuration (`pedantic` and the shadowing lints, all denied) before my review. I asked Claude to confirm any local override with me first. It brought me the two cases where an override was plausible (`option_option` on the PATCH body, and `shadow_unrelated` across the tests), and I chose a real fix both times, so there are no overrides.
+- **I asked for fuzz testing, as long as it didn't pull in heavy dependencies or sketchy tools.** I'd never set it up for a Rust project. Claude proposed `proptest` over `cargo-fuzz` (stable toolchain, one dev-dependency) and suggested starting with a model-based test of the whole API, then pure-function properties, then junk input. The run found two real bugs: a cursor overflow and a NUL-byte 500. Claude also checked the model test by mutation, and when the first version missed a planted policy bug it strengthened the generator.
 - **Claude wrote the code, tests, tooling and this README** under that direction. It worked in small commits, verified each step against a real Postgres in Docker (the full suite plus the demo script against the built container), and fixed what that turned up. One example: sqlx 0.9 refused runtime-built SQL strings, which led to the `concat!` approach rather than suppressing the check.
 - **I reviewed the design decisions, the rationale and the final code.** The design-choice sections reflect the reasoning we discussed, not after-the-fact justification.
 
@@ -257,3 +279,10 @@ See `git log` for the authoritative history. At the time of writing:
 9. Document revision history and add it to the demo
 10. Add generated OpenAPI 3.1 spec and Swagger UI
 11. Enforce strict clippy (pedantic + shadowing) with no overrides
+12. Add model-based property test of the whole API
+13. Fix panic on hostile pagination cursors; add cursor property tests
+14. Add property tests for headers, validation, policy and tokens
+15. Reject NUL characters at the edge; add junk-input property test
+16. Add just fuzz for long property runs; fix a starved policy property
+17. Keep the junk-input failure seed (NUL in a create body)
+18. Document the property tests
