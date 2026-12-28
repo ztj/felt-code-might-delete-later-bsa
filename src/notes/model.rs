@@ -61,17 +61,26 @@ pub struct CreateNote {
     pub body: String,
     #[serde(default)]
     pub tags: Vec<String>,
-    /// Owning team; omit or null for a private note. Caller must be a member.
-    #[serde(default)]
+    /// Owning team; omit for a private note. Caller must be a member.
+    #[serde(default, deserialize_with = "present")]
+    #[schema(value_type = String)]
     pub team: Option<String>,
 }
 
-/// Partial update. Absent fields are left unchanged.
+/// Partial update. Absent fields are left unchanged. Only `team` may be
+/// `null` (it has a meaning there); elsewhere `null` would just be a second
+/// way of writing "absent", so it is refused.
 #[derive(Debug, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct UpdateNote {
+    #[serde(default, deserialize_with = "present")]
+    #[schema(value_type = String)]
     pub title: Option<String>,
+    #[serde(default, deserialize_with = "present")]
+    #[schema(value_type = String)]
     pub body: Option<String>,
+    #[serde(default, deserialize_with = "present")]
+    #[schema(value_type = Vec<String>)]
     pub tags: Option<Vec<String>>,
     /// Absent = unchanged, `null` = make private, `"team"` = move to team (owner only).
     #[serde(default)]
@@ -139,6 +148,13 @@ impl<T> Patch<T> {
             Self::Value(v) => Some(v),
         }
     }
+}
+
+/// For an optional field that may be omitted but not sent as `null`: with
+/// `#[serde(default)]` a missing field never reaches this and stays `None`,
+/// while `null` fails as the wrong type for `T`.
+fn present<'de, D: Deserializer<'de>, T: Deserialize<'de>>(d: D) -> Result<Option<T>, D::Error> {
+    T::deserialize(d).map(Some)
 }
 
 impl<'de, T: Deserialize<'de>> Deserialize<'de> for Patch<T> {
@@ -420,6 +436,22 @@ mod tests {
         assert_eq!(null.team, Patch::Null);
         let set: UpdateNote = serde_json::from_str(r#"{"team":"ops"}"#).unwrap();
         assert_eq!(set.team, Patch::Value("ops".into()));
+    }
+
+    /// Elsewhere `null` would only be another way to write "absent".
+    #[test]
+    fn null_is_refused_where_it_means_nothing() {
+        for json in [r#"{"title":null}"#, r#"{"body":null}"#, r#"{"tags":null}"#] {
+            let err = serde_json::from_str::<UpdateNote>(json)
+                .unwrap_err()
+                .to_string();
+            assert!(err.contains("invalid type: null"), "{json}: {err}");
+        }
+        let absent: UpdateNote = serde_json::from_str(r#"{"team":"ops"}"#).unwrap();
+        assert!(absent.title.is_none() && absent.body.is_none() && absent.tags.is_none());
+        assert!(serde_json::from_str::<CreateNote>(r#"{"title":"x","team":null}"#).is_err());
+        let private: CreateNote = serde_json::from_str(r#"{"title":"x"}"#).unwrap();
+        assert!(private.team.is_none());
     }
 }
 

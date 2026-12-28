@@ -435,9 +435,11 @@ async fn apply_create(ctx: &Ctx<'_>, notes: &mut Vec<ModelNote>, op: &Create, co
         tags,
     } = op;
     let team_name = team.map(|t| TEAMS[t]);
-    let request = json!({
-        "title": TITLES[*title], "tags": raw(tags, &TAGS), "team": team_name,
-    });
+    let mut request = json!({ "title": TITLES[*title], "tags": raw(tags, &TAGS) });
+    // A private note is one with no `team`; `null` is not a second spelling.
+    if let Some(name) = team_name {
+        request["team"] = json!(name);
+    }
     let (status, resp) = ctx
         .send(Method::POST, "/v1/notes", *user, None, Some(request))
         .await;

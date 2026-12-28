@@ -1372,11 +1372,8 @@
             }
           },
           "team": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "description": "Owning team; omit or null for a private note. Caller must be a member."
+            "type": "string",
+            "description": "Owning team; omit for a private note. Caller must be a member."
           },
           "title": {
             "type": "string"
@@ -1829,19 +1826,13 @@
       },
       "UpdateNote": {
         "type": "object",
-        "description": "Partial update. Absent fields are left unchanged.",
+        "description": "Partial update. Absent fields are left unchanged. Only `team` may be\n`null` (it has a meaning there); elsewhere `null` would just be a second\nway of writing \"absent\", so it is refused.",
         "properties": {
           "body": {
-            "type": [
-              "string",
-              "null"
-            ]
+            "type": "string"
           },
           "tags": {
-            "type": [
-              "array",
-              "null"
-            ],
+            "type": "array",
             "items": {
               "type": "string"
             }
@@ -1854,10 +1845,7 @@
             "description": "Absent = unchanged, `null` = make private, `\"team\"` = move to team (owner only)."
           },
           "title": {
-            "type": [
-              "string",
-              "null"
-            ]
+            "type": "string"
           }
         },
         "additionalProperties": false

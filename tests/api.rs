@@ -477,6 +477,9 @@ async fn create_validates_input(pool: PgPool) {
         json!({"title": "ok", "tags": ["has space"]}),
         json!({"title": "ok", "unexpected": true}),
         json!({"body": "no title"}),
+        // Private means no `team`; `null` is not a second spelling of it.
+        json!({"title": "ok", "team": null}),
+        json!({"title": "ok", "body": null}),
     ];
     for body in cases {
         let rejected = app
@@ -1355,6 +1358,29 @@ async fn revert_restores_old_content_as_a_new_version(pool: PgPool) {
         )
         .await;
     assert_eq!(unknown_revision.status, StatusCode::NOT_FOUND);
+}
+
+#[sqlx::test]
+async fn patch_null_is_only_meaningful_for_team(pool: PgPool) {
+    let app = TestApp::new(pool);
+    let note = app
+        .create(&alice(), json!({"title": "t", "team": "platform"}))
+        .await;
+    for body in [
+        json!({"title": null}),
+        json!({"body": null}),
+        json!({"tags": null}),
+    ] {
+        let rejected = app.patch(&alice(), &note.id(), "\"1\"", body.clone()).await;
+        assert_eq!(rejected.status, StatusCode::BAD_REQUEST, "accepted {body}");
+        let detail = rejected.body["detail"].as_str().unwrap();
+        assert!(detail.contains("invalid type: null"), "{detail}");
+    }
+    let private = app
+        .patch(&alice(), &note.id(), "\"1\"", json!({"team": null}))
+        .await;
+    assert_eq!(private.status, StatusCode::OK, "{}", private.body);
+    assert_eq!(private.body["team"], Value::Null);
 }
 
 #[sqlx::test]
