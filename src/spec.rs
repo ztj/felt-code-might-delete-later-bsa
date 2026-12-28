@@ -109,19 +109,35 @@ fn responses(op: &mut Operation) {
             .entry(name.to_owned())
             .or_insert_with(|| string_header(description));
     }
+    if op.request_body.is_some() {
+        for (status, description) in [
+            ("413", "Request body over the size limit"),
+            (
+                "415",
+                "Request body not sent as `Content-Type: application/json`",
+            ),
+        ] {
+            op.responses
+                .responses
+                .entry(status.to_owned())
+                .or_insert_with(|| problem(description));
+        }
+    }
     if authenticated {
         // Any operation that reaches the database can fail there.
         op.responses
             .responses
             .entry("500".to_owned())
-            .or_insert_with(|| {
-                ResponseBuilder::new()
-                    .description("Unexpected server error")
-                    .content(
-                        "application/problem+json",
-                        Content::new(Some(Ref::from_schema_name("Problem"))),
-                    )
-                    .into()
-            });
+            .or_insert_with(|| problem("Unexpected server error"));
     }
+}
+
+fn problem(description: &str) -> RefOr<openapi::Response> {
+    ResponseBuilder::new()
+        .description(description)
+        .content(
+            "application/problem+json",
+            Content::new(Some(Ref::from_schema_name("Problem"))),
+        )
+        .into()
 }

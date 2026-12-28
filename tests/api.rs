@@ -103,6 +103,31 @@ impl TestApp {
         }
     }
 
+    /// A request with exactly this content type (or none) and raw body bytes.
+    async fn raw(&self, uri: &str, token: &str, content_type: Option<&str>, body: Vec<u8>) -> Resp {
+        let mut req = Request::builder()
+            .method(Method::POST)
+            .uri(uri)
+            .header(header::AUTHORIZATION, format!("Bearer {token}"));
+        if let Some(ct) = content_type {
+            req = req.header(header::CONTENT_TYPE, ct);
+        }
+        let res = self
+            .router
+            .clone()
+            .oneshot(req.body(Body::from(body)).unwrap())
+            .await
+            .unwrap();
+        let status = res.status();
+        let headers = res.headers().clone();
+        let bytes = res.into_body().collect().await.unwrap().to_bytes();
+        Resp {
+            status,
+            headers,
+            body: serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+        }
+    }
+
     async fn get(&self, token: &str, uri: &str) -> Resp {
         self.call(Method::GET, uri, Some(token), &[], None).await
     }
@@ -1161,6 +1186,47 @@ async fn errors_off_the_documented_surface_are_problems_too(pool: PgPool) {
             );
         }
     }
+}
+
+#[sqlx::test]
+async fn bodies_need_the_documented_content_type_and_size(pool: PgPool) {
+    let app = TestApp::new(pool);
+    let body = br#"{"title":"t"}"#.to_vec();
+    for content_type in [
+        None,
+        Some("text/plain"),
+        Some("application/vnd.x+json"),
+        Some("application/json; charset=latin1"),
+    ] {
+        let refused = app
+            .raw("/v1/notes", &alice(), content_type, body.clone())
+            .await;
+        assert_eq!(
+            refused.status,
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "{content_type:?}"
+        );
+        assert_eq!(
+            refused.headers[header::CONTENT_TYPE],
+            "application/problem+json"
+        );
+    }
+    let accepted = app
+        .raw(
+            "/v1/notes",
+            &alice(),
+            Some("application/json; charset=utf-8"),
+            body,
+        )
+        .await;
+    assert_eq!(accepted.status, StatusCode::CREATED);
+
+    let huge = serde_json::to_vec(&json!({"title": "t", "body": "x".repeat(600 * 1024)})).unwrap();
+    let too_large = app
+        .raw("/v1/notes", &alice(), Some("application/json"), huge)
+        .await;
+    assert_eq!(too_large.status, StatusCode::PAYLOAD_TOO_LARGE);
+    assert_eq!(too_large.body["status"], 413);
 }
 
 #[sqlx::test]

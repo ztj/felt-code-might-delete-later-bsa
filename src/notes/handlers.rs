@@ -49,9 +49,37 @@ where
     type Rejection = AppError;
 
     async fn from_request(req: Request, state: &S) -> Result<Self, Self::Rejection> {
+        if !is_json_content_type(req.headers()) {
+            return Err(AppError::UnsupportedMediaType);
+        }
         let Json(JsonObject(value)) = Json::<JsonObject<T>>::from_request(req, state).await?;
         Ok(Self(value))
     }
+}
+
+/// Exactly `application/json`, optionally with `charset=utf-8` (JSON is
+/// UTF-8 by definition, but many clients add it). axum alone also accepts
+/// any `application/*+json`, a second family of spellings we do not document.
+/// Media type names are case-insensitive by RFC 9110, so that is not a
+/// difference.
+fn is_json_content_type(headers: &HeaderMap) -> bool {
+    let Some(value) = headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+    else {
+        return false;
+    };
+    let mut parts = value.split(';').map(str::trim);
+    let essence_ok = parts
+        .next()
+        .is_some_and(|t| t.eq_ignore_ascii_case("application/json"));
+    let params_ok = parts.all(|param| {
+        param.split_once('=').is_some_and(|(name, val)| {
+            name.trim().eq_ignore_ascii_case("charset")
+                && val.trim().trim_matches('"').eq_ignore_ascii_case("utf-8")
+        })
+    });
+    essence_ok && params_ok
 }
 
 /// Deserializes `T` only from a JSON object. Parsing straight from the input,
@@ -550,6 +578,44 @@ mod tests {
         assert!(if_none_match_hits(&v("\"1\", \"3\""), 3));
         assert!(if_none_match_hits(&v("*"), 3));
         assert!(!if_none_match_hits(&v("\"2\""), 3));
+    }
+}
+
+#[cfg(test)]
+mod content_type {
+    use axum::http::{HeaderMap, HeaderValue, header};
+
+    use super::is_json_content_type;
+
+    fn accepts(value: &str) -> bool {
+        let mut headers = HeaderMap::new();
+        headers.insert(header::CONTENT_TYPE, HeaderValue::from_str(value).unwrap());
+        is_json_content_type(&headers)
+    }
+
+    #[test]
+    fn only_application_json_with_optional_utf8_charset() {
+        for ok in [
+            "application/json",
+            "Application/JSON",
+            "application/json; charset=utf-8",
+            "application/json;charset=\"UTF-8\"",
+        ] {
+            assert!(accepts(ok), "refused {ok}");
+        }
+        for bad in [
+            "application/vnd.x+json",
+            "application/problem+json",
+            "text/json",
+            "text/plain",
+            "application/json; charset=latin1",
+            "application/json; version=2",
+            "application/jsonx",
+            "",
+        ] {
+            assert!(!accepts(bad), "accepted {bad}");
+        }
+        assert!(!is_json_content_type(&HeaderMap::new()));
     }
 }
 
