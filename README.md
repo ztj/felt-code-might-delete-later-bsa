@@ -234,6 +234,7 @@ src/
   auth.rs            JWT verification, Principal extractor, dev_issuer stub
   error.rs           AppError → problem+json
   spec.rs            writes the code's limits, patterns and enums into the OpenAPI document
+  notes.rs           notes module root: router and OpenAPI paths
   notes/
     policy.rs        who may do what (pure, unit tested)
     model.rs         rows, request/response types, validation
